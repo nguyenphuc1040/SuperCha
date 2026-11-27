@@ -1,11 +1,14 @@
+import { ResizeBox } from './Splitter.jsx';
+import { LocalImage } from './ImageActions.jsx';
 import AttachmentList from './Attachments.jsx';
 import { T, t as translateUi, isEn } from "../lib/i18n.jsx";
 import React, { memo, useState } from 'react';
 import AgentAvatar from './AgentAvatar.jsx';
 import { IconCheck, IconChevron, IconCopy, IconTool } from './Icons.jsx';
 import { renderMarkdown } from '../lib/markdown.js';
-import { agentMeta, modelName } from '../lib/agents.js';
+import { agentMeta, modelName, clockTime, fullTime } from '../lib/agents.js';
 import RichContent from './RichContent.jsx';
+import { accountName } from './AccountMenu.jsx';
 const Markdown = RichContent;
 function ToolGroup({
   tools,
@@ -23,7 +26,7 @@ function ToolGroup({
             : `Đã dùng ${tools.length} công cụ${errors ? ` · ${errors} lỗi` : ''}`}</span>}
         <IconChevron size={14} className={`chev ${open ? 'down' : ''}`} />
       </button>
-      {open && <div className="tools-list">
+      {open && <ResizeBox max={360} className="tools-list">
           {tools.map((t, i) => <div key={t.id ?? i} className={`tool tool-${t.status}`}>
               <button className="tool-line" onClick={() => setOpenItem(openItem === i ? null : i)}>
                 <span className="tool-dot" />
@@ -32,11 +35,48 @@ function ToolGroup({
               </button>
               {openItem === i && t.output && <pre className="tool-out">{translateUi(t.output)}</pre>}
             </div>)}
-        </div>}
+        </ResizeBox>}
     </div>;
 }
 
 /** Group consecutive tool blocks so the chat reads like prose, not a log. */
+/** The agent's step-by-step plan, updated live (update_plan / TodoWrite / todo_list / ACP plan). */
+function PlanCard({ steps, note, running }) {
+  const done = steps.filter((s) => s.status === 'completed').length;
+  const [open, setOpen] = useState(true);
+  return (
+    <div className={`plan-card ${running ? 'live' : ''}`}>
+      <button className="plan-head" onClick={() => setOpen(!open)}>
+        <span className="plan-title">{isEn() ? 'Progress' : 'Tiến trình'}</span>
+        <span className="plan-count">{done}/{steps.length}</span>
+        <span className="plan-bar"><span style={{ width: `${(done / steps.length) * 100}%` }} /></span>
+        <IconChevron size={14} className={`chev ${open ? 'down' : ''}`} />
+      </button>
+      {open && (
+        <ol className="plan-steps">
+          {steps.map((s, i) => {
+            // A step still "in progress" after the answer ended is shown as interrupted, not spinning.
+            const state = s.status === 'in_progress' && !running ? 'stalled' : s.status;
+            return (
+              <li key={i} className={`plan-step ${state}`}>
+                <span className="plan-ic">
+                  {state === 'completed' ? (
+                    <svg width="16" height="16" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor" /><path d="m7.5 12.5 3 3 6-6.5" fill="none" stroke="#1b1b1b" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                  ) : state === 'in_progress' ? <span className="plan-spin" /> : (
+                    <svg width="16" height="16" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeDasharray="3.2 2.6" /></svg>
+                  )}
+                </span>
+                <span className={`plan-text ${state === 'in_progress' ? 'shimmer' : ''}`}>{state === 'in_progress' && s.active ? s.active : s.title}</span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      {open && note && <div className="plan-note">{note}</div>}
+    </div>
+  );
+}
+
 function groupBlocks(blocks) {
   const out = [];
   for (const b of blocks) {
@@ -67,19 +107,17 @@ export function RunBody({
       if (g.type === 'thought') {
         return <details key={i} className="thought" open={running && i === groups.length - 1}>
               <summary>{running && i === groups.length - 1 ? <span className="shimmer"><T vi="Đang suy nghĩ…" en="Thinking…" /></span> : translateUi("\u0110\xE3 suy ngh\u0129")}</summary>
-              <div className="thought-text">{translateUi(g.text)}</div>
+              <ResizeBox max={320} className="thought-text">{translateUi(g.text)}</ResizeBox>
             </details>;
       }
       if (g.type === 'tools') return <ToolGroup key={i} tools={g.items} running={running && i === groups.length - 1} />;
+      if (g.type === 'plan') return <PlanCard key={i} steps={g.steps} note={g.note} running={running} />;
       if (g.type === 'error') return <div key={i} className="err-box">{translateUi(g.text)}</div>;
       return null;
     })}
       {running && (!last || last.type !== 'text') && !(last?.type === 'thought') && <div className="typing"><span /><span /><span /></div>}
       {running && last?.type === 'text' && <span className="caret" />}
-      {images.length > 0 && <div className="msg-images">{images.map(src => (
-        // Markdown treats "\" as an escape: give it forward slashes (fine for Windows paths too).
-        <RichContent key={src} text={`![Image](<${src.startsWith('data:') ? src : src.replaceAll('\\', '/')}>)`} />
-      ))}</div>}
+      {images.length > 0 && <div className="msg-images">{images.map(src => <LocalImage key={src} path={src} />)}</div>}
     </div>;
 }
 function CopyButton({
@@ -94,21 +132,46 @@ function CopyButton({
       {done ? <IconCheck size={15} /> : <IconCopy size={15} />}
     </button>;
 }
+/** When the answer finished (older answers: start + duration). */
+function ReplyTime({ msg }) {
+  const at = msg.doneAt ?? (msg.durationMs != null && msg.ts ? msg.ts + msg.durationMs : null);
+  if (!at) return null;
+  return <span title={fullTime(at)}><T vi="Trả lời lúc" en="Replied at" /> {clockTime(at)}</span>;
+}
+
+/** A message waiting for the current answer to finish. */
+export function QueuedMessage({ item, onRemove }) {
+  const auto = !item.text?.trim() && item.attachments?.length;
+  return <div className="msg user queued">
+      <AttachmentList items={item.attachments} className="in-bubble" />
+      {!auto && <div className="bubble">{item.display ?? item.text}</div>}
+      <div className="bubble-tag">
+        <span className="queued-dot" /><span title={fullTime(item.queuedAt)}><T vi="Đang chờ gửi · xếp hàng lúc" en="Waiting to send · queued at" /> {clockTime(item.queuedAt)}</span>
+        <button className="queued-x" onClick={onRemove} title={translateUi('Bỏ khỏi hàng đợi')}>✕</button>
+      </div>
+    </div>;
+}
+
 function RunMessage({
   msg,
-  models
+  models,
+  accounts
 }) {
+  // Which account answered, when the CLI has more than one.
+  const list = accounts?.[msg.agent]?.accounts;
+  const acc = list?.length > 1 && msg.account ? list.find(a => a.id === msg.account) : null;
   const meta = agentMeta(msg.agent);
   const text = (msg.blocks ?? []).filter(b => b.type === 'text').map(b => b.text).join('\n\n');
   return <div className="msg assistant">
-      <AgentAvatar agent={msg.agent} />
+      <AgentAvatar agent={msg.agent} status={msg.status} phase={msg.blocks?.some(b => b.type === 'tool' && b.status === 'running') ? 'working' : msg.blocks?.at(-1)?.type === 'text' ? 'writing' : 'thinking'} />
       <div className="msg-main">
-        <div className="msg-who">{translateUi(meta.name)}<span className="msg-model">{modelName(models, msg.agent, msg.model)}</span></div>
+        <div className="msg-who">{translateUi(meta.name)}<span className="msg-model">{modelName(models, msg.agent, msg.model)}</span>{acc && <span className="msg-account" title={acc.email ?? ''}>{accountName(acc)}</span>}</div>
         <RunBody msg={msg} />
         {msg.status !== 'running' && <div className="msg-foot">
             {text && <CopyButton text={text} />}
             {msg.status === 'stopped' && <span className="tag"><T vi="đã dừng" en="stopped" /></span>}
             {msg.status === 'failed' && <span className="tag bad"><T vi="lỗi" en="error" /></span>}
+            <ReplyTime msg={msg} />
             {msg.durationMs != null && <span>{(msg.durationMs / 1000).toFixed(1)}s</span>}
             {msg.costUsd != null && <span title={translateUi("Chi phí quy đổi API (gói thuê bao không bị trừ tiền)")}>≈ ${msg.costUsd.toFixed(3)}</span>}
           </div>}
@@ -146,7 +209,7 @@ function PipelineMessage({
           <div className="pruns">
             {(msg.runs ?? []).map(r => <div key={r.id} className="prun">
                 <button className="prun-head" onClick={() => setOpenRun(openRun === r.id ? null : r.id)}>
-                  <AgentAvatar agent={r.agent} size={18} />
+                  <AgentAvatar agent={r.agent} size={18} status={r.status} />
                   <span>{translateUi(r.label)}</span>
                   <span className={`tag ${r.status === 'failed' ? 'bad' : ''}`}>{r.status === 'running' ? translateUi("\u0111ang ch\u1EA1y") : r.status === 'done' ? 'xong' : r.status === 'stopped' ? translateUi("\u0111\xE3 d\u1EEBng") : translateUi("l\u1ED7i")}</span>
                   <IconChevron size={14} className={`chev ${openRun === r.id ? 'down' : ''}`} />
@@ -162,12 +225,14 @@ function PipelineMessage({
               {msg.isGit && (rejected ? <div className="muted">{translateUi(rejected)}</div> : <button className="btn ghost" onClick={async () => setRejected(await onReject())}><T vi="Hoàn tác thay đổi (git stash)" en="Undo changes (git stash)" /></button>)}
             </div>}
         </div>
+        {msg.status !== 'running' && <div className="msg-foot"><ReplyTime msg={msg} /></div>}
       </div>
     </div>;
 }
 function Message({
   msg,
   models,
+  accounts,
   onReject
 }) {
   if (msg.role === 'user') {
@@ -176,10 +241,14 @@ function Message({
     return <div className="msg user">
         <AttachmentList items={msg.attachments} className="in-bubble" />
         {!auto && <div className="bubble">{msg.text}</div>}
-        {msg.mode === 'team' && <div className="bubble-tag"><T vi="giao cho nhóm agent" en="assigned to team" /></div>}
+        <div className="bubble-tag">
+          {msg.mode === 'team' && <span><T vi="giao cho nhóm agent" en="assigned to team" /> · </span>}
+          {msg.ts && <span title={fullTime(msg.ts)}><T vi="Đã gửi" en="Sent" /> {clockTime(msg.ts)}</span>}
+          {msg.queuedAt && <span title={fullTime(msg.queuedAt)}> · <T vi="xếp hàng lúc" en="queued at" /> {clockTime(msg.queuedAt)}</span>}
+        </div>
       </div>;
   }
   if (msg.kind === 'pipeline') return <PipelineMessage msg={msg} models={models} onReject={onReject} />;
-  return <RunMessage msg={msg} models={models} />;
+  return <RunMessage msg={msg} models={models} accounts={accounts} />;
 }
 export default memo(Message);

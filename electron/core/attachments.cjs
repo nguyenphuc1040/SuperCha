@@ -47,15 +47,43 @@ class Attachments {
     return out;
   }
 
-  /** Only accept attachments that live in our folder and still exist. */
+  /**
+   * Folders are referenced in place (they can be huge), never copied. Only folders the user
+   * picked or dropped in this session are accepted later by validate().
+   */
+  addFolder(dir) {
+    const abs = path.resolve(dir);
+    if (!fs.statSync(abs).isDirectory()) throw new Error('Không phải thư mục');
+    this.folders = this.folders ?? new Set();
+    this.folders.add(abs.toLowerCase());
+    return { path: abs, kind: 'folder', mime: 'inode/directory', name: path.basename(abs) || abs };
+  }
+
+  /** Real paths from drag-drop or the pickers: folders by reference, files copied in. */
+  async fromPaths(paths) {
+    const out = [];
+    for (const p of (paths ?? []).slice(0, MAX_PER_MESSAGE)) {
+      let st;
+      try { st = await fsp.stat(p); } catch { continue; }
+      if (st.isDirectory()) out.push(this.addFolder(p));
+      else if (st.isFile()) out.push(...await this.saveFiles([p]));
+    }
+    return out;
+  }
+
+  /** Only accept copied files that live in our folder, and folders approved this session. */
   validate(list) {
     const root = path.resolve(this.dir).toLowerCase() + path.sep;
-    return (list ?? []).slice(0, MAX_PER_MESSAGE)
-      .filter((a) => a?.path && path.resolve(a.path).toLowerCase().startsWith(root) && fs.existsSync(a.path))
-      .map((a) => {
-        const mime = MIME[path.extname(a.path).toLowerCase()];
-        return { path: a.path, kind: mime ? 'image' : 'file', mime: mime ?? 'application/octet-stream', name: a.name ?? path.basename(a.path) };
-      });
+    return (list ?? []).slice(0, MAX_PER_MESSAGE).filter((a) => a?.path && fs.existsSync(a.path)).flatMap((a) => {
+      const abs = path.resolve(a.path);
+      if (a.kind === 'folder') {
+        return this.folders?.has(abs.toLowerCase()) && fs.statSync(abs).isDirectory()
+          ? [{ path: abs, kind: 'folder', mime: 'inode/directory', name: a.name ?? path.basename(abs) }] : [];
+      }
+      if (!abs.toLowerCase().startsWith(root)) return [];
+      const mime = MIME[path.extname(abs).toLowerCase()];
+      return [{ path: abs, kind: mime ? 'image' : 'file', mime: mime ?? 'application/octet-stream', name: a.name ?? path.basename(abs) }];
+    });
   }
 }
 

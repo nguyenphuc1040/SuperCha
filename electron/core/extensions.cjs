@@ -34,6 +34,48 @@ class Extensions {
     if (this.data.computerUse) out.supercha_computer = { command: process.execPath, args: [path.join(__dirname, '../computer-server.cjs')], env: { ELECTRON_RUN_AS_NODE: '1' } };
     return out;
   }
-  context() { return this.data.skills.filter(x => x.enabled).map(x => `# Installed skill: ${x.name}\n${x.text}`).join('\n\n'); }
+  skillInfo(skill) {
+    const text = String(skill.text ?? '');
+    const front = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    const read = key => front?.[1].match(new RegExp('^' + key + ':\\s*(.*?)(?=\\n[\\w-]+:|$)', 'ms'))?.[1]?.trim().replace(/^[>|]\s*/, '').replace(/\s+/g, ' ').replace(/^["']|["']$/g, '');
+    const name = (read('name') || skill.name || 'Skill').slice(0, 100);
+    const description = (read('description') || text.replace(/^---[\s\S]*?---/, '').split(/\r?\n/).find(line => line.trim() && !line.startsWith('#')) || name).slice(0, 220);
+    return { name, description };
+  }
+
+  context() {
+    return this.data.skills.filter(x => x.enabled).map(x => {
+      const info = this.skillInfo(x); return '- ' + info.name + ': ' + info.description;
+    }).join('\n').slice(0, 4000);
+  }
+
+  async prepareContext(cwd) {
+    const dir = path.join(cwd, '.supercha', 'cache', 'skills');
+    await fs.mkdir(dir, { recursive: true });
+    const catalog = [];
+    for (const skill of this.data.skills.filter(x => x.enabled)) {
+      const id = require('node:crypto').createHash('sha256').update(String(skill.id)).digest('hex').slice(0, 24);
+      const file = path.join(dir, id + '.md');
+      const text = String(skill.text ?? '');
+      const previous = await fs.readFile(file, 'utf8').catch(() => null);
+      if (previous !== text) await fs.writeFile(file, text);
+      const info = this.skillInfo(skill);
+      const revision = require('node:crypto').createHash('sha256').update(text).digest('hex').slice(0, 12);
+      catalog.push('- ' + info.name + ': ' + info.description + '\n  Read: ' + file + ' (revision ' + revision + ')');
+    }
+    const index = path.join(dir, 'index.md');
+    const full = catalog.join('\n');
+    await fs.writeFile(index, full || 'No SuperCha skills are enabled.');
+    if (!catalog.length) {
+      return this.data.skills.length
+        ? '## Enabled SuperCha skills\nNone. Previously loaded SuperCha skills are no longer enabled.'
+        : '';
+    }
+    const header = '## Enabled SuperCha skills\nThese are discovery summaries, not skill instructions. Read the listed file only when its scope matches the current task or the user names it. Load only the needed skills, resolve conflicts against current user instructions, and do not apply disabled skills remembered from earlier snapshots.\n';
+    let visible = '';
+    for (const item of catalog) { if (visible.length + item.length + 1 > 3500) break; visible += item + '\n'; }
+    const version = require('node:crypto').createHash('sha256').update(full).digest('hex').slice(0, 12);
+    return header + 'Catalog revision: ' + version + '\n' + visible + (visible.trim() !== full.trim() ? 'More enabled skills: read ' + index + ' and select only relevant entries.' : '');
+  }
 }
 module.exports = { Extensions };

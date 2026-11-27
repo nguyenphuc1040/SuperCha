@@ -82,3 +82,13 @@ Một dự án gồm tên + nhiều thư mục nguồn. Thư mục đầu tiên 
 
 ### Bật/tắt CLI
 Trong **Cài đặt → Kết nối CLI**, mỗi CLI có công tắc riêng. Lựa chọn được lưu khi mở lại app. CLI bị tắt không nhận tác vụ mới (kể cả trong nhóm agent), không tự tải model/hạn mức và không kiểm tra đăng nhập. Công tắc không đăng xuất hay gỡ CLI khỏi máy. Tác vụ đã chạy vẫn tiếp tục; dùng **Dừng** trong chat để hủy.
+
+### Ngữ cảnh và hiệu quả agent
+
+- Codex nhận snapshot ngữ cảnh khi bắt đầu hoặc khi nội dung đổi (quy tắc, bộ nhớ, danh mục/phiên bản skill). Snapshot không đổi không được gửi lặp lại trong cùng phiên. Khi mở lại app, snapshot được xác nhận lại ở lượt đầu.
+- Khi chuyển agent rồi quay lại, app gửi phần trao đổi chưa được agent đó xử lý, gồm kết quả nhóm agent. Chỉ cập nhật mốc đã đọc sau lượt thành công; phiên cũ được chuyển đổi tự động.
+- Skill được giới thiệu bằng danh mục mô tả ngắn. Agent đọc file hướng dẫn trong `.supercha/cache/skills/` khi phù hợp với tác vụ; không nhét toàn bộ skill vào prompt. Danh mục dài có file chỉ mục riêng, và đổi/tắt skill làm thay đổi phiên bản ngữ cảnh.
+- Bộ nhớ gửi cho agent ưu tiên các mục gần cuối file, loại bản trùng và giới hạn 3.000 ký tự. File gốc được giữ nguyên. Hướng dẫn yêu cầu cập nhật kiến thức lỗi thời thay vì thêm lặp lại.
+- Checklist dành cho tác vụ đáng kể có nhiều giai đoạn. Câu hỏi, sửa đổi nhỏ và lỗi đơn giản không bắt buộc lập kế hoạch. Chỉ kiểm tra ở mức phù hợp, báo rõ những gì chưa xác minh.
+
+Các kiểm tra này xác nhận luồng truyền ngữ cảnh; chưa phải phép đo cho thấy model giải bài tốt hơn ứng dụng chính chủ.

@@ -13,6 +13,14 @@ app.on('browser-window-created',(_e,win)=>{
  win.webContents.on('render-process-gone',(_e,d)=>finish(JSON.stringify(d)));
  win.webContents.on('did-finish-load',async()=>{
  try {
+  await win.webContents.executeJavaScript(`(async()=>{for(let i=0;i<100;i++){if(document.querySelector('.app') && document.querySelector('.tb-brand img')?.naturalWidth)break;await new Promise(r=>setTimeout(r,100));}
+  const logo=document.querySelector('.tb-brand img');if(!logo?.naturalWidth)throw Error('Brand logo failed to load');
+  if(getComputedStyle(document.body).backgroundColor!=='rgb(33, 33, 33)')throw Error('Original background changed');})()`);
+  if (process.env.SUPERCHA_SCREENSHOT) {
+    win.show(); await win.webContents.executeJavaScript('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+    const preview = await win.webContents.capturePage();
+    if (!preview.isEmpty()) fs.writeFileSync(process.env.SUPERCHA_SCREENSHOT, preview.toPNG());
+  }
   const result=await win.webContents.executeJavaScript(`(async()=>{
     for(let i=0;i<100;i++){if(document.querySelector('.app'))break;await new Promise(r=>setTimeout(r,100));}
     const settings=[...document.querySelectorAll('button')].find(b=>b.title==='Cài đặt'||b.textContent.includes('Cài đặt'));

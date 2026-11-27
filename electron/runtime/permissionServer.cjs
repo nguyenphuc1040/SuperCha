@@ -12,8 +12,11 @@ const DANGER = [
   /\bnpm\s+publish\b/i, /\bcurl\b.*\|\s*(sh|bash)/i, /\bformat\b\s+[a-z]:/i, /\bshutdown\b/i,
 ];
 
+/** SuperCha's own progress tool never needs approval. */
+const isProgressTool = (name) => /(^|[_/])supercha[_/]+update_plan$/i.test(String(name ?? '')) || String(name ?? '') === 'update_plan';
+
 function classify(tool, input) {
-  if (READ_ONLY_TOOLS.has(tool)) return 'read';
+  if (READ_ONLY_TOOLS.has(tool) || isProgressTool(tool)) return 'read';
   if (EDIT_TOOLS.has(tool)) return 'edit';
   if (tool === 'Bash' || tool === 'PowerShell') {
     const cmd = String(input?.command ?? '');
@@ -59,6 +62,8 @@ class PermissionServer {
       const reply = (decision, reason) => res.writeHead(200, { 'content-type': 'application/json' })
         .end(JSON.stringify({ decision, reason }));
 
+      // Headless Claude denies MCP tools that are not allowed explicitly: allow our progress tool.
+      if (isProgressTool(tool)) return reply('allow', 'SuperCha progress tool');
       const auto = this.autoDecision(runId, risk);
       if (auto) return reply(auto.decision, auto.reason);
 
@@ -121,4 +126,4 @@ class PermissionServer {
   close() { this.denyAll(); this.server?.close(); }
 }
 
-module.exports = { PermissionServer, classify };
+module.exports = { PermissionServer, classify, isProgressTool };

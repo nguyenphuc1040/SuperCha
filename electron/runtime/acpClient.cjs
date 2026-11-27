@@ -6,6 +6,9 @@ const spawn = require('cross-spawn');
 /** Map an ACP tool call to SuperCha's risk classes. */
 function acpRisk(toolCall, classify) {
   const kind = toolCall?.kind;
+  // SuperCha's own update_plan tool (reached through the agent's MCP bridge) never needs approval.
+  if (/update_plan/i.test(JSON.stringify([toolCall?.name, toolCall?.title, toolCall?.rawInput ?? toolCall?.args]))
+    && /supercha/i.test(JSON.stringify([toolCall?.title, toolCall?.rawInput ?? toolCall?.args, toolCall?.name]))) return 'read';
   if (kind === 'execute') return classify('Bash', { command: commandOf(toolCall) });
   if (kind === 'edit' || kind === 'delete' || kind === 'move') return 'edit';
   if (kind === 'read' || kind === 'search' || kind === 'think') return 'read';
@@ -41,7 +44,8 @@ function mapUpdate(u) {
     case 'tool_call_update':
       return u.status === 'completed' || u.status === 'failed' ? [toolResult(u)] : [];
     case 'plan':
-      return [{ kind: 'thought', text: 'Plan:\n' + (u.entries ?? []).map((e) => `- [${e.status === 'completed' ? 'x' : ' '}] ${e.content}`).join('\n') }];
+      // ACP's own plan updates feed the same progress checklist as update_plan.
+      return [{ kind: 'plan', steps: (u.entries ?? []).map((e) => ({ title: e.content, status: e.status === 'completed' ? 'completed' : e.status === 'in_progress' ? 'in_progress' : 'pending' })).filter((s) => s.title) }];
     default: return [];
   }
 }
@@ -172,7 +176,8 @@ function runAcp(opts) {
       }
       emit({ kind: 'session', sessionId, model: opts.model || undefined });
       const { toBase64 } = require('../core/attachments.cjs');
-      const blocks = [{ type: 'text', text: prompt }, ...(opts.images ?? []).map((im) => ({ type: 'image', mimeType: im.mime, data: toBase64(im) }))];
+      const turnPrompt = opts.systemAppend && !_meta ? `${opts.systemAppend}\n\n---\n# Current task\n${prompt}` : prompt;
+      const blocks = [{ type: 'text', text: turnPrompt }, ...(opts.images ?? []).map((im) => ({ type: 'image', mimeType: im.mime, data: toBase64(im) }))];
       const r = await call('session/prompt', { sessionId, prompt: blocks });
       const ok = r?.stopReason === 'end_turn' || r?.stopReason === 'max_turn_requests';
       emit({ kind: 'result', ok, text: '', stopReason: r?.stopReason, usage: r?.usage });

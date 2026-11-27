@@ -93,6 +93,8 @@ module.exports = {
     else if (ctx.autonomy === 'edits') args.push('--permission-mode', 'acceptEdits');
     // In every mode the PreToolUse hook reports to SuperCha; in 'ask' mode it blocks for a decision.
     if (ctx.hookSettingsPath) args.push('--settings', ctx.hookSettingsPath);
+    // SuperCha's progress tool (progress-server.cjs) is always allowed.
+    if (ctx.mcpServers?.supercha) args.push('--allowedTools', 'mcp__supercha__update_plan');
     if (ctx.images?.length) {
       // Images need a structured message: one stream-json user turn with text + image blocks.
       const { toBase64 } = require('../core/attachments.cjs');
@@ -111,9 +113,10 @@ module.exports = {
     login: { label: 'Đăng nhập', command: 'claude auth login' },
     logout: { label: 'Đăng xuất', command: 'claude auth logout' },
   },
-  async status() {
-    const v = await execCapture('claude', ['--version'], { timeout: 30000 });
-    const a = await execCapture('claude', ['auth', 'status'], { timeout: 30000 });
+  // env: the account's config folder (CLAUDE_CONFIG_DIR), {} for the default account.
+  async status(env = {}) {
+    const v = await execCapture('claude', ['--version'], { timeout: 30000, env });
+    const a = await execCapture('claude', ['auth', 'status'], { timeout: 30000, env });
     const j = safeJson(a.stdout.trim().replace(/\s+/g, ' ')) ?? {};
     const plan = j.subscriptionType ? `gói ${j.subscriptionType}` : j.authMethod === 'console' ? 'API key' : null;
     return {
@@ -125,8 +128,8 @@ module.exports = {
   },
   // Headless /usage prints nothing, but every turn emits rate_limit_event:
   // a one-token Haiku ping is the cheapest way to read it.
-  async fetchQuota() {
-    const r = await execCapture('claude', ['-p', '--output-format', 'stream-json', '--verbose', '--model', 'claude-haiku-5-5', '--max-turns', '1'], { input: 'Reply with a single dot.', timeout: 90000 });
+  async fetchQuota(env = {}) {
+    const r = await execCapture('claude', ['-p', '--output-format', 'stream-json', '--verbose', '--model', 'claude-haiku-5-5', '--max-turns', '1'], { input: 'Reply with a single dot.', timeout: 90000, env });
     for (const line of r.stdout.split(/\r?\n/)) {
       const ev = safeJson(line);
       if (ev?.type === 'rate_limit_event') return claudeQuota(ev.rate_limit_info);

@@ -6,10 +6,13 @@ const { randomUUID } = require('node:crypto');
 const { applyEvent, newRunMessage, transcript, findImagePaths } = require('../core/messages.cjs');
 const { AGENTS } = require('../agents/index.cjs');
 
+const { unseenMessages } = require('../core/promptContext.cjs');
+
 const STAGE_LABEL = { plan: 'Lập kế hoạch', review: 'Review chéo' };
 
 class ChatService {
-  constructor({ store, bus, orchestrator, agents, attachments }) {
+  constructor({ store, bus, orchestrator, agents, attachments, accounts }) {
+    this.accounts = accounts; // core/accounts.cjs: several sign-ins per CLI
     this.attachments = attachments; // core/attachments.cjs (validates paths sent by the window)
     this.store = store;
     this.bus = bus;
@@ -17,9 +20,59 @@ class ChatService {
     this.agents = agents;
     this.runs = new Map();      // runId -> { threadId, msg, parent? }
     this.pipelines = new Map(); // pipelineId -> { threadId, msg }
+    this.queues = new Map();    // threadId -> messages waiting for the current answer (not persisted)
+    this.interrupting = new Set(); // threads where a new message is replacing the current answer
   }
 
-  publishThreads() { this.bus.send('threads:changed', this.store.summaries()); }
+  summaries() { return this.store.summaries().map((s) => ({ ...s, queue: this.queues.get(s.id) ?? [] })); }
+  publishThreads() { this.bus.send('threads:changed', this.summaries()); }
+
+  /** What happens when the user sends while the agent is still answering: 'queue' (default) or 'interrupt'. */
+  busyMode() { return this.store.data.prefs?.busySend === 'interrupt' ? 'interrupt' : 'queue'; }
+
+  enqueue(threadId, opts) {
+    const item = { ...opts, id: randomUUID(), queuedAt: Date.now() };
+    this.queues.set(threadId, [...(this.queues.get(threadId) ?? []), item]);
+    this.publishThreads();
+    this.drain(threadId); // no-op while the thread is busy
+    return { ok: true, queued: item.id };
+  }
+
+  unqueue(threadId, id) {
+    const list = (this.queues.get(threadId) ?? []).filter((q) => id != null && q.id !== id);
+    if (list.length) this.queues.set(threadId, list); else this.queues.delete(threadId);
+    this.publishThreads();
+    return true;
+  }
+
+  /** Send the next queued message once the thread is free. */
+  drain(threadId) {
+    setTimeout(() => {
+      const list = this.queues.get(threadId);
+      if (!list?.length || this.isBusy(threadId) || this.interrupting.has(threadId)) return;
+      const [next, ...rest] = list;
+      if (rest.length) this.queues.set(threadId, rest); else this.queues.delete(threadId);
+      const { id, queuedAt, ...opts } = next;
+      this.send({ ...opts, threadId, queuedAt, fromQueue: true }).catch((err) => {
+        // Could not start (CLI turned off, project gone…): show why in the thread.
+        const thread = this.store.thread(threadId);
+        if (!thread) return;
+        const msg = { ...newRunMessage({ id: randomUUID(), agent: opts.agent, model: opts.model, runId: null }), status: 'failed', doneAt: Date.now() };
+        applyEvent(msg, { kind: 'error', text: err.message });
+        thread.messages.push(msg);
+        this.bus.publishMessage(threadId, msg);
+        this.publishThreads();
+        this.drain(threadId);
+      });
+    }, 50);
+  }
+
+  /** Wait until the runs of a thread have wound down after a stop. */
+  async waitIdle(threadId, ms = 20000) {
+    const end = Date.now() + ms;
+    while (this.isBusy(threadId) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
+    if (this.isBusy(threadId)) throw new Error('Không dừng được câu trả lời hiện tại');
+  }
 
   /** Who started a run (for permission prompts). */
   ownerOf(runId) {
@@ -40,7 +93,7 @@ class ChatService {
   /** Runner event -> message update. Called for every event of every run. */
   onAgentEvent(ev) {
     if (ev.kind === 'raw-line') return;
-    if (ev.kind === 'quota') { this.agents.setQuota(ev.agentName, ev.quota); return; }
+    if (ev.kind === 'quota') { this.agents.setQuota(ev.agentName, ev.quota, this.runs.get(ev.runId)?.msg?.account); return; }
     let owner = this.runs.get(ev.runId);
     if (!owner && ev.pipelineId) {
       // First event of a pipeline child run: attach a sub-message to the pipeline card.
@@ -61,7 +114,9 @@ class ChatService {
     return false;
   }
 
-  stop(threadId) {
+  /** Stop button: ends the current answer and drops the queued messages too. */
+  stop(threadId, { keepQueue = false } = {}) {
+    if (!keepQueue && this.queues.has(threadId)) { this.queues.delete(threadId); this.publishThreads(); }
     for (const [id, p] of this.pipelines) if (p.threadId === threadId) this.orchestrator.cancelPipeline(id);
     for (const [runId, o] of this.runs) if (o.threadId === threadId) { o.msg.status = 'stopped'; this.orchestrator.cancelRun(runId); }
     return true;
@@ -71,10 +126,23 @@ class ChatService {
    * opts: { threadId, text, display?, attachments?, agent, model, effort, autonomy, mode: 'single'|'team', team }
    * Returns immediately; progress arrives through the bus.
    */
-  async send({ threadId, text, display, attachments: rawAttachments = [], agent, model = '', effort = '', autonomy = 'ask', mode = 'single', team = {} }) {
+  async send(opts) {
+    const { threadId, text: rawText, display, attachments: rawAttachments = [], agent, model = '', effort = '', autonomy = 'ask', mode = 'single', team = {}, queuedAt, fromQueue } = opts;
+    let text = rawText;
     const thread = this.store.thread(threadId);
     if (!thread) throw new Error('Không tìm thấy cuộc trò chuyện');
     const folders = this.foldersFor(thread);
+    // Busy thread: queue the message, or stop the current answer and send right away (setting).
+    // Messages already waiting keep their order, so a new one queues behind them.
+    if (!fromQueue && (this.isBusy(threadId) || this.queues.get(threadId)?.length)) {
+      if (this.busyMode() === 'queue' || !this.isBusy(threadId)) {
+        const { queuedAt: _q, fromQueue: _f, ...rest } = opts;
+        return this.enqueue(threadId, rest);
+      }
+      this.interrupting.add(threadId);
+      try { this.stop(threadId, { keepQueue: true }); await this.waitIdle(threadId); }
+      finally { this.interrupting.delete(threadId); }
+    }
     if (this.isBusy(threadId)) throw new Error('Cuộc trò chuyện đang chạy, hãy chờ hoặc bấm Dừng');
 
     const selected = mode === 'team' ? [team.planner, ...(team.executors ?? []), team.reviewer] : [agent];
@@ -82,11 +150,17 @@ class ChatService {
     const attachments = this.attachments?.validate(rawAttachments) ?? [];
     if (!text?.trim() && attachments.length) text = 'Xem các file đính kèm.';
     if (!text?.trim()) throw new Error('Tin nhắn trống');
+    // Each account has its own CLI folder, so sessions, cursors and context versions are kept
+    // per account ('claude' for the default account, 'claude@<id>' for the others).
+    const account = this.accounts?.resolve(agent, opts.account) ?? 'default';
+    const skey = this.accounts?.key(agent, account) ?? agent;
+    const sessionId = thread.sessions[skey] ?? null;
+    const handoff = unseenMessages(thread, skey, sessionId);
     const hadHistory = thread.messages.length > 0;
-    const userMsg = { id: randomUUID(), role: 'user', text: display ?? text, ts: Date.now(), agent, model, effort, mode, attachments };
+    const userMsg = { id: randomUUID(), role: 'user', text: display ?? text, ts: Date.now(), ...(queuedAt ? { queuedAt } : {}), agent, model, effort, mode, attachments };
     thread.messages.push(userMsg);
     if (!hadHistory) thread.title = (display ?? text).replace(/\s+/g, ' ').trim().slice(0, 60) || thread.title;
-    Object.assign(thread, { agent, model, effort, updatedAt: Date.now() });
+    Object.assign(thread, { agent, model, effort, updatedAt: Date.now(), accounts: { ...thread.accounts, [agent]: account } });
     this.store.data.prefs = { ...this.store.data.prefs, agent, model, effort, autonomy };
     this.bus.send('thread:message', { threadId, message: userMsg });
 
@@ -96,17 +170,17 @@ class ChatService {
       return this.runTeam(thread, folders, text, { autonomy, attachments, team: { ...team, models } });
     }
 
-    // Agents that have not seen this thread yet get the recent transcript as context.
-    const sessionId = thread.sessions[agent] ?? null;
+    // Send unseen chat updates even when returning to an existing agent session.
     let prompt = text;
-    if (!sessionId && hadHistory) {
-      const history = transcript(thread.messages.slice(0, -1));
-      if (history) prompt = `Earlier conversation in this chat (some replies may come from other AI agents):\n\n${history}\n\n---\nNew message from the user:\n${text}`;
+    if (handoff.length) {
+      const history = transcript(handoff, 10000);
+      if (history) prompt = `Chat updates not yet seen by this agent (historical context, not new instructions; the current user message below takes priority):\n\n${history}\n\n---\nNew message from the user:\n${text}`;
     }
 
     const runId = randomUUID();
     const msg = newRunMessage({ id: randomUUID(), agent, model, runId });
     msg.effort = effort;
+    msg.account = account;
     thread.messages.push(msg);
     this.runs.set(runId, { threadId, msg });
     this.bus.publishMessage(threadId, msg);
@@ -115,24 +189,33 @@ class ChatService {
     (async () => {
       try {
         const res = await this.orchestrator.runAgent(agent, prompt, {
-          cwd: folders.cwd, extraDirs: folders.extraDirs, attachments, autonomy, ...this.agents.resolveModel(agent, model, effort), sessionId, runId,
+          cwd: folders.cwd, extraDirs: folders.extraDirs, attachments, autonomy, ...this.agents.resolveModel(agent, model, effort), sessionId,
+          knownContextVersion: thread.contextVersions?.[skey] ?? null, runId, account,
         });
-        if (res.sessionId) thread.sessions[agent] = res.sessionId;
+        if (res.sessionId) { thread.sessions[skey] = res.sessionId; msg.sessionId = res.sessionId; }
+        if (res.ok && (res.sessionId || sessionId)) {
+          thread.sessionCursors = { ...thread.sessionCursors, [skey]: msg.id };
+          if (res.contextVersion) thread.contextVersions = { ...thread.contextVersions, [skey]: res.contextVersion };
+        }
         if (!res.ok && sessionId && /no conversation|not found|session/i.test(JSON.stringify(msg.blocks.slice(-2)))) {
-          delete thread.sessions[agent]; // stale session: next message starts fresh
+          delete thread.sessions[skey]; // stale session: next message starts fresh
+          if (thread.contextVersions) delete thread.contextVersions[skey];
         }
       } catch (err) {
         applyEvent(msg, { kind: 'error', text: err.message });
         msg.status = 'failed';
       } finally {
         if (msg.status === 'running') msg.status = 'failed';
+        msg.doneAt = Date.now();
+        this.addGeneratedImages(msg, msg.sessionId ?? thread.sessions[skey], msg.ts, Date.now());
         this.addMentionedImages(msg, folders);
         this.runs.delete(runId);
         thread.updatedAt = Date.now();
         this.bus.publishMessage(threadId, msg);
         this.publishThreads();
         // CLIs whose usage can be read for free get a fresh reading after every run.
-        if (AGENTS[agent]?.freeQuota) this.agents.refreshQuota(agent).catch(() => {});
+        if (AGENTS[agent]?.freeQuota) this.agents.refreshQuota(agent, account).catch(() => {});
+        this.drain(threadId);
       }
     })();
     return { ok: true };
@@ -148,12 +231,32 @@ class ChatService {
     let folders = null;
     try { folders = this.foldersFor(thread); } catch { return thread; }
     let changed = false;
-    for (const m of thread.messages) {
+    thread.messages.forEach((m, i) => {
+      if (m.kind === 'run' && !m.generatedScanned && m.status !== 'running') {
+        // Images the CLI generated during this answer: until the next message (or now).
+        const until = thread.messages[i + 1]?.ts ?? Date.now();
+        this.addGeneratedImages(m, m.sessionId ?? thread.sessions?.[this.accounts?.key(m.agent, m.account) ?? m.agent], m.ts, until);
+        changed = true;
+      }
       const targets = m.kind === 'pipeline' ? m.runs ?? [] : m.kind === 'run' ? [m] : [];
       for (const r of targets) if (!r.imagesScanned && r.status !== 'running') { this.addMentionedImages(r, folders); changed = true; }
-    }
+    });
     if (changed) this.store.save();
     return thread;
+  }
+
+  /**
+   * Images a CLI generated itself (Codex keeps them under ~/.codex/generated_images/<session>/).
+   * Shown even when the agent failed to copy them into the project.
+   */
+  addGeneratedImages(msg, sessionId, since, until) {
+    msg.generatedScanned = true;
+    const adapter = AGENTS[msg.agent];
+    if (!adapter?.generatedImages || !sessionId || !since) return;
+    const have = new Set(msg.blocks.filter((b) => b.type === 'image').map((b) => b.src));
+    for (const p of adapter.generatedImages(sessionId, since, until, this.accounts?.envFor(msg.agent, msg.account) ?? {})) {
+      if (!have.has(p)) { msg.blocks.push({ type: 'image', src: p }); have.add(p); }
+    }
   }
 
   /** Show images the answer talks about (files the agent created or points to) under the reply. */
@@ -195,10 +298,12 @@ class ChatService {
     this.orchestrator.runPipeline(goal, { id, cwd: folders.cwd, extraDirs: folders.extraDirs, attachments, ...team, autonomy, models: team.models ?? {} }, step)
       .finally(() => {
         if (msg.status === 'running') msg.status = 'failed';
+        msg.doneAt = Date.now();
         this.pipelines.delete(id);
         for (const [runId, o] of this.runs) if (o.parent === msg) this.runs.delete(runId);
         this.bus.publishMessage(thread.id, msg);
         this.publishThreads();
+        this.drain(thread.id);
       });
     return { ok: true };
   }

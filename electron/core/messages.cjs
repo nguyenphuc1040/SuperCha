@@ -11,6 +11,52 @@ function summarize(input) {
   return s.length > 300 ? s.slice(0, 300) + '…' : s;
 }
 
+// ---------------------------------------------------------------- plans / progress
+// SuperCha's update_plan (any MCP naming), Claude's TodoWrite, Antigravity's update_steps.
+const PLAN_TOOL = /(^|[_/])update_plan$|^update_plan$|^TodoWrite$|todo_?write|^update_steps$/i;
+const STATUS = { completed: 'completed', done: 'completed', complete: 'completed', in_progress: 'in_progress', inprogress: 'in_progress', active: 'in_progress', running: 'in_progress', pending: 'pending', todo: 'pending' };
+
+/** Find the step list anywhere in a tool input (agy wraps MCP calls; some send JSON strings). */
+function findSteps(v, depth = 0) {
+  if (v == null || depth > 4) return null;
+  if (typeof v === 'string') { try { return findSteps(JSON.parse(v), depth + 1); } catch { return null; } }
+  if (Array.isArray(v)) return v.length && typeof v[0] === 'object' ? v : null;
+  if (typeof v !== 'object') return null;
+  for (const k of ['steps', 'todos', 'items', 'entries', 'plan']) { const s = findSteps(v[k], depth + 1); if (s) return s; }
+  for (const k of ['arguments', 'Arguments', 'args', 'input', 'params']) { const s = findSteps(v[k], depth + 1); if (s) return s; }
+  return null;
+}
+
+/** Any tool input / plan payload -> [{ title, status }] or null. */
+function normalizePlan(input) {
+  const steps = findSteps(input);
+  if (!steps) return null;
+  const out = steps.map((s) => ({
+    title: String(s.title ?? s.content ?? s.text ?? s.step ?? s.description ?? s.activeForm ?? '').trim(),
+    status: STATUS[String(s.status ?? '').toLowerCase()] ?? (s.completed === true ? 'completed' : 'pending'),
+    ...(s.activeForm && s.activeForm !== s.content ? { active: s.activeForm } : {}),
+  })).filter((s) => s.title);
+  return out.length ? out : null;
+}
+
+/** Is this tool call a plan update? (SuperCha update_plan, Claude TodoWrite, agy's MCP bridge) */
+function planFromToolCall(ev) {
+  const name = String(ev.tool ?? '');
+  const raw = JSON.stringify(ev.input ?? '');
+  const viaBridge = /mcp/i.test(name) && /update_plan/.test(raw) && /supercha/i.test(raw);
+  if (!PLAN_TOOL.test(name) && !viaBridge) return null;
+  // A plan tool without a readable list (e.g. agy's update_steps, whose plan arrives as ACP
+  // plan updates) is still hidden from the tool lines: [] means "plan tool, nothing to show".
+  return normalizePlan(ev.input) ?? [];
+}
+
+/** Keep one plan block per answer, updated in place. */
+function setPlan(msg, steps, note) {
+  const block = msg.blocks.find((x) => x.type === 'plan');
+  if (block) { block.steps = steps; if (note) block.note = note; }
+  else msg.blocks.push({ type: 'plan', steps, ...(note ? { note } : {}) });
+}
+
 function newRunMessage({ id, agent, model, runId, label }) {
   return { id, role: 'assistant', kind: 'run', agent, model, runId, label, status: 'running', blocks: [], ts: Date.now() };
 }
@@ -40,13 +86,25 @@ function applyEvent(msg, ev) {
       if (ev.delta && last?.type === 'thought') last.text += ev.text;
       else b.push({ type: 'thought', text: ev.text });
       return true;
+    case 'plan':
+      if (!ev.steps?.length) return false;
+      setPlan(msg, ev.steps, ev.note);
+      return true;
     case 'tool_call': {
+      // Plan updates become the progress checklist, not a tool line.
+      const steps = planFromToolCall(ev);
+      if (steps) {
+        if (steps.length) setPlan(msg, steps, ev.input?.note);
+        if (ev.id) msg.planToolIds = [...new Set([...(msg.planToolIds ?? []), ev.id])];
+        return true;
+      }
       const existing = ev.id && b.find((x) => x.type === 'tool' && x.id === ev.id);
       if (existing) return false;
       b.push({ type: 'tool', id: ev.id, tool: ev.tool, input: summarize(ev.input), status: 'running' });
       return true;
     }
     case 'tool_result': {
+      if (msg.planToolIds?.includes(ev.id)) return false;
       const t = b.find((x) => x.type === 'tool' && x.id === ev.id);
       if (!t) return false;
       t.status = ev.isError ? 'error' : 'ok';
@@ -92,7 +150,7 @@ function findImagePaths(text) {
   const patterns = [
     new RegExp('`([^`\\n]+?\\.' + IMAGE_EXT + ')`', 'gi'),
     new RegExp('\\]\\(([^)\\s]+?\\.' + IMAGE_EXT + ')\\)', 'gi'),
-    new RegExp('(?:^|[\\s("\'])((?:[A-Za-z]:[\\\\/]|\\.{0,2}[\\\\/])?[\\w.\\-\\\\/]+\\.' + IMAGE_EXT + ')(?=$|[\\s)"\',.:;])', 'gim'),
+    new RegExp('(?:^|[\\s("\'])((?:file:\\/\\/\\/?)?(?:[A-Za-z]:[\\\\/]|\\.{0,2}[\\\\/])?[\\w.\\-\\\\/]+\\.' + IMAGE_EXT + ')(?=$|[\\s)"\',.:;])', 'gim'),
   ];
   for (const re of patterns) {
     for (const m of src.matchAll(re)) {
@@ -110,6 +168,13 @@ function transcript(messages, maxChars = 6000) {
   const lines = [];
   for (const m of messages) {
     if (m.role === 'user') lines.push(`USER: ${m.text}${m.attachments?.length ? ` [attached: ${m.attachments.map((a) => a.name).join(', ')}]` : ''}`);
+    else if (m.kind === 'pipeline') {
+      for (const run of m.runs ?? []) {
+        const body = (run.blocks ?? []).filter(x => x.type === 'text').map(x => x.text).join('\n');
+        if (body) lines.push(`${run.agent} (${run.label ?? 'team'}): ${body}`);
+      }
+      if (m.review) lines.push(`TEAM REVIEW: ${m.review}`);
+    }
     else if (m.kind === 'run') {
       const text = m.blocks.filter((x) => x.type === 'text').map((x) => x.text).join('\n').trim();
       if (text) lines.push(`${m.agent.toUpperCase()}: ${text}`);
@@ -120,4 +185,4 @@ function transcript(messages, maxChars = 6000) {
   return out;
 }
 
-module.exports = { applyEvent, newRunMessage, transcript, summarize, findImagePaths };
+module.exports = { applyEvent, newRunMessage, transcript, summarize, findImagePaths, normalizePlan, planFromToolCall };

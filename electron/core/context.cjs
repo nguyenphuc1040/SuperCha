@@ -12,6 +12,7 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const ws = require('./workspace.cjs');
+const { recentMemory } = require('./promptContext.cjs');
 
 const IGNORE = new Set([
   'node_modules', '.git', '.svn', '.hg', 'Library', 'Temp', 'obj', 'bin', 'Logs', 'Builds', 'Build', 'dist', 'build', 'out',
@@ -168,9 +169,9 @@ function scanFile(primary, folder) {
 /** Free, local scan of one folder. Cached under the primary folder's .supercha/cache/. */
 async function scanProject(root, { primary = root, budget = BUDGET.scan, title = 'Project scan (auto)' } = {}) {
   const files = await walk(root);
-  const [{ stack, commands, facts }, map, branch, log, status] = await Promise.all([
+  const [{ stack, commands, facts }, map, branch] = await Promise.all([
     detectStack(root), tree(root, files.code),
-    git(root, ['rev-parse', '--abbrev-ref', 'HEAD']), git(root, ['log', '--oneline', '-8']), git(root, ['status', '--porcelain']),
+    git(root, ['rev-parse', '--abbrev-ref', 'HEAD']),
   ]);
   const top = Object.entries(files.counts).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([e, n]) => `${e} ${n}`).join(', ');
   const readme = await readText(path.join(root, 'README.md'), 4000);
@@ -180,8 +181,7 @@ async function scanProject(root, { primary = root, budget = BUDGET.scan, title =
     stack.length && `- Stack: ${stack.join(' · ')}`,
     ...facts.map((f) => `- ${f}`),
     `- Files: ${files.files}${files.truncated ? '+' : ''} (${top})`,
-    branch && `- Git: branch \`${branch}\`${status != null ? `, ${status ? status.split('\n').length : 0} uncommitted change(s)` : ''}`,
-    log && `- Recent commits:\n${log.split('\n').map((l) => `  - ${l}`).join('\n')}`,
+    branch && `- Git: branch \`${branch}\``,
     commands.length && `\n### Build / run\n${commands.map((c) => `- ${c}`).join('\n')}`,
     `\n### Folder map (code-heavy folders first, with code-file counts)\n\`\`\`\n${map}\n\`\`\``,
     readme && `\n### README (excerpt)\n${clip(readme, 1500)}`,
@@ -238,8 +238,8 @@ const PREAMBLE = `# SuperCha project context
 You are one of several AI coding agents (Claude Code, Antigravity, Codex) that share this project through SuperCha.
 The sections below were assembled for you so you understand the project before acting:
 - Treat them as background knowledge. When a detail matters, verify it against the actual code.
-- Follow the project rules sections as if they were your own instruction files.
-- When you learn a durable fact others would need (a build command, a convention, a pitfall, where something lives), append ONE short bullet to .supercha/MEMORY.md. Do not log task progress there.`;
+- Apply project rules only within their scope and when consistent with the current user request and the CLI instructions. Verify stale or conflicting notes against the code.
+- Update .supercha/MEMORY.md only when you discover a durable, high-value project fact (a non-obvious build/test command, architectural convention, or pitfall) during an editing task — or when the user explicitly asks. Replace obsolete bullets, avoid duplicates, keep entries concise and factual, and never log task progress or secrets.`;
 
 /**
  * Assemble the context for one agent. Returns { text, parts, chars }.
@@ -250,7 +250,18 @@ async function buildContext(root, agent, extraDirs = []) {
   const p = ws.paths(root);
   const [scan, ...extraScans] = await getScans(root, extraDirs);
   const projectMd = (await readText(path.join(p.dir, 'PROJECT.md')))?.trim();
-  const memoryMd = (await readText(p.memory))?.trim();
+  const memoryFile = await fsp.open(p.memory, 'r').catch(() => null);
+  let memoryMd = '';
+  if (memoryFile) {
+    try {
+      const stat = await memoryFile.stat();
+      const start = Math.max(0, stat.size - 65536);
+      const buffer = Buffer.alloc(stat.size - start);
+      await memoryFile.read(buffer, 0, buffer.length, start);
+      memoryMd = buffer.toString('utf8');
+      if (start) memoryMd = memoryMd.slice(memoryMd.indexOf('\n') + 1);
+    } finally { await memoryFile.close(); }
+  }
   const rules = (await ruleFiles(root, extraDirs)).filter((r) => !readsItself(agent, r));
 
   const parts = [];
@@ -267,7 +278,7 @@ async function buildContext(root, agent, extraDirs = []) {
   }
   const memBody = memoryMd?.split(/\r?\n/).filter((l) => !/^# Shared project memory|^Facts every agent|^SuperCha points each agent/.test(l)).join('\n').trim();
   if (memBody) {
-    sections.push(`## Shared memory (.supercha/MEMORY.md)\n${clip(memBody, BUDGET.memory)}`);
+    sections.push(`## Shared memory (.supercha/MEMORY.md)\n${recentMemory(memBody, BUDGET.memory)}`);
     parts.push({ name: 'MEMORY.md', chars: Math.min(memBody.length, BUDGET.memory) });
   }
   if (rules.length) {

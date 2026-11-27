@@ -1,12 +1,21 @@
-import { isEn, t } from './i18n.jsx';
+import { isEn, t, locale } from './i18n.jsx';
+
+/** 14:32 today, 26/11 14:32 on other days. */
+export function clockTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const time = d.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString(locale(), { day: '2-digit', month: '2-digit' })} ${time}`;
+}
+export const fullTime = (ts) => (ts ? new Date(ts).toLocaleString(locale()) : '');
 
 export const AGENT_META = {
-  claude: { color: '#d97757', short: 'C', name: 'Claude Code' },
-  codex: { color: '#10a37f', short: 'X', name: 'Codex' },
-  antigravity: { color: '#4c8bf5', short: 'A', name: 'Antigravity' },
+  claude: { color: '#d97757', short: 'C', logo: './brand/agents/claude.svg', name: 'Claude Code' },
+  codex: { color: '#10a37f', short: 'X', logo: './brand/agents/openai.svg', name: 'Codex' },
+  antigravity: { color: '#4c8bf5', short: 'A', logo: './brand/agents/antigravity.svg', name: 'Antigravity' },
 };
 
-export const agentMeta = (name) => AGENT_META[name] ?? { color: '#a78bfa', short: (name ?? '?')[0].toUpperCase(), name };
+export const agentMeta = (name) => AGENT_META[name] ?? { color: '#a78bfa', short: String(name || '?').slice(0, 1).toUpperCase(), name };
 
 export function modelName(models, agent, id) {
   if (!id) return t('Mặc định');

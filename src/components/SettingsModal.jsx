@@ -5,7 +5,49 @@ import { IconRefresh, IconShield, IconGauge, IconTool, IconExternal } from './Ic
 import { UsageBars } from './ComposerControls.jsx';
 import { timeAgo } from '../lib/agents.js';
 import ExtensionsSettings from './ExtensionsSettings.jsx';
+import { ResizeBox } from './Splitter.jsx';
 import { useLanguage } from '../lib/i18n.jsx';
+import { THEMES, ACCENTS } from '../lib/theme.js';
+import Popover from './Popover.jsx';
+import { accountName } from './AccountMenu.jsx';
+
+const IconPalette = () => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.7 1.8-1.7H17a4 4 0 0 0 4-4c0-4.5-4-8.2-9-8.2z" /><circle cx="7.5" cy="11" r="1" /><circle cx="10" cy="7" r="1" /><circle cx="14.5" cy="7" r="1" /></svg>;
+
+/** Theme cards (with a small preview) and main-color swatches. */
+function AppearanceSettings({ look, onLook, en }) {
+  const options = [['system', en ? 'System' : 'Theo hệ thống', null], ...Object.entries(THEMES).map(([id, t]) => [id, en ? t.en : t.vi, t])];
+  const custom = /^#[0-9a-f]{6}$/i.test(look.accent) && !ACCENTS.some((a) => a.id === look.accent);
+  return <>
+    <h2><T vi="Giao diện" en="Appearance" /></h2>
+    <h3 className="set-h3"><T vi="Chủ đề màu" en="Theme" /></h3>
+    <div className="theme-grid">
+      {options.map(([id, label, t]) => {
+        const v = (t ?? THEMES.dark).vars;
+        const light = THEMES.light.vars;
+        return <button key={id} className={`theme-card ${look.theme === id ? 'on' : ''}`} onClick={() => onLook({ theme: id })}>
+          <span className="theme-prev" style={t ? { background: v.bg } : { background: `linear-gradient(135deg, ${v.bg} 50%, ${light.bg} 50%)` }}>
+            <span className="tp-side" style={{ background: t ? v.side : `linear-gradient(135deg, ${v.side} 50%, ${light.side} 50%)` }} />
+            <span className="tp-bubble" style={{ background: t ? v.surface : light.surface }} />
+            <span className="tp-line" style={{ background: t ? v.muted : light.muted }} />
+            <span className="tp-dot" />
+          </span>
+          <span className="theme-name">{label}</span>
+        </button>;
+      })}
+    </div>
+    <h3 className="set-h3"><T vi="Màu chủ đạo" en="Main color" /></h3>
+    <p className="muted"><T vi="Dùng cho nút gửi, công tắc, liên kết và các điểm nhấn." en="Used for the send button, switches, links and highlights." /></p>
+    <div className="accent-row">
+      {ACCENTS.map((a) => <button key={a.id} className={`accent-swatch ${look.accent === a.id ? 'on' : ''}`} title={en ? a.en : a.vi} onClick={() => onLook({ accent: a.id })}
+        style={{ background: a.id === 'default' ? `linear-gradient(135deg, ${a.accent} 50%, ${a.blue} 50%)` : a.id }} />)}
+      <label className={`accent-swatch custom ${custom ? 'on' : ''}`} title={en ? 'Custom color' : 'Màu tuỳ chọn'} style={custom ? { background: look.accent } : undefined}>
+        <input type="color" value={custom ? look.accent : '#4c8bf5'} onChange={(e) => onLook({ accent: e.target.value })} />
+        {!custom && '+'}
+      </label>
+    </div>
+  </>;
+}
+import { peekResource, readResource, writeResource, invalidateResource } from '../lib/resourceCache.js';
 const api = window.supercha;
 /** Live log of an install / update / login run inside the app, with an input for codes. */
 function CliTask({ task, onClose }) {
@@ -28,10 +70,10 @@ function CliTask({ task, onClose }) {
           ? <button className="btn ghost sm" onClick={() => api.cliTaskCancel(task.id)}><T vi="Hủy" en="Cancel" /></button>
           : <button className="icon-btn tiny" onClick={onClose} title="Đóng">✕</button>}
       </div>
-      <pre className="cli-log" ref={logRef}>
+      <ResizeBox as="pre" max={220} className="cli-log" innerRef={logRef}>
         {task.log.length === 0 && <span className="muted">{task.command}</span>}
         {task.log.map((l, i) => <div key={i} className={`cli-log-${l.stream}`}>{l.line}</div>)}
-      </pre>
+      </ResizeBox>
       {!task.done && (
         <div className="cli-input">
           <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') send(); }}
@@ -43,43 +85,149 @@ function CliTask({ task, onClose }) {
   );
 }
 
-function CliCard({ agent, onChanged }) {
-  const [st, setSt] = useState(null);
+/** One account of a CLI: who is signed in, and its sign-in / use / rename / remove actions. */
+function AccountRow({ agent, acc, active, defaultStatus, tick, busy, run, onData, en }) {
+  const key = `cli-status:${agent.name}@${acc.id}`;
+  const isDefault = acc.id === 'default';
+  const [st, setSt] = useState(() => (isDefault ? defaultStatus : peekResource(key)) ?? null);
+  const [checking, setChecking] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [label, setLabel] = useState(acc.label ?? '');
+  const [err, setErr] = useState(null);
+  const check = async (refresh = true) => {
+    setChecking(true);
+    try { setSt(await readResource(key, () => api.cliStatus(agent.name, acc.id), refresh)); } catch (e) { setSt({ error: e.message }); }
+    setChecking(false);
+  };
+  useEffect(() => { if (isDefault && defaultStatus) setSt(defaultStatus); }, [defaultStatus]);
+  useEffect(() => { if (!isDefault && !peekResource(key)) check(false); }, []);
+  useEffect(() => { if (tick) check(); }, [tick]);
+  const act = async (fn) => { setErr(null); try { onData(await fn()); } catch (e) { setErr(e.message); } };
+  const signedIn = st ? !!st.loggedIn : !!acc.signedIn;
+  const email = st?.email ?? acc.email;
+  const name = acc.label || email || (isDefault ? (en ? 'Main account' : 'Tài khoản chính') : (en ? 'Account' : 'Tài khoản'));
+  const removeIt = () => {
+    const msg = en
+      ? `Remove "${name}" from SuperCha?\nIts separate config folder (sign-in, session history) is deleted. Your ${agent.label} account itself is not affected.`
+      : `Xoá "${name}" khỏi SuperCha?\nThư mục cấu hình riêng của tài khoản này (đăng nhập, lịch sử phiên) sẽ bị xoá. Bản thân tài khoản ${agent.label} của bạn không bị ảnh hưởng.`;
+    if (window.confirm(msg)) act(() => api.removeAccount(agent.name, acc.id));
+  };
+  return <div className={`acct-row ${active ? 'on' : ''}`}>
+    <span className={`acct-avatar ${signedIn ? '' : 'off'}`}>{(name || '?').slice(0, 1).toUpperCase()}</span>
+    <div className="acct-info">
+      {editing
+        ? <form className="acct-rename" onSubmit={(e) => { e.preventDefault(); setEditing(false); act(() => api.renameAccount(agent.name, acc.id, label)); }}>
+            <input autoFocus value={label} maxLength={40} placeholder={en ? 'Name, e.g. Work' : 'Tên, vd: Công việc'} onChange={(e) => setLabel(e.target.value)} onBlur={() => setEditing(false)} />
+          </form>
+        : <div className="acct-name">{name}{active && <span className="acct-badge">{en ? 'In use' : 'Đang dùng'}</span>}{isDefault && <span className="acct-tag">{en ? 'CLI default' : 'Mặc định của CLI'}</span>}</div>}
+      <div className="acct-sub">
+        <span className={`dot-state ${checking && !st ? 'checking' : signedIn ? 'ok' : 'nologin'}`} />
+        {checking && !st ? (en ? 'Checking…' : 'Đang kiểm tra…') : signedIn ? [acc.label && email, translateUi(st?.detail ?? acc.detail)].filter(Boolean).join(' · ') || (en ? 'Signed in' : 'Đã đăng nhập') : (en ? 'Not signed in' : 'Chưa đăng nhập')}
+      </div>
+      {err && <div className="u-err">{err}</div>}
+    </div>
+    <div className="acct-actions">
+      {!signedIn && <button className="btn primary sm" disabled={busy} onClick={() => run('login', acc.id)}>{en ? 'Sign in' : 'Đăng nhập'}</button>}
+      {signedIn && !active && <button className="btn ghost sm" onClick={() => act(() => api.setActiveAccount(agent.name, acc.id))}>{en ? 'Use' : 'Dùng'}</button>}
+      {signedIn && <button className="btn ghost sm" disabled={busy} onClick={() => {
+        const who = email && email !== name ? `${name} (${email})` : name;
+        const msg = en ? `Sign out of ${who} in ${agent.label}?\nChats in SuperCha are kept; you can sign in again any time.` : `Đăng xuất ${who} khỏi ${agent.label}?\nCác cuộc trò chuyện trong SuperCha vẫn được giữ; bạn có thể đăng nhập lại bất cứ lúc nào.`;
+        if (window.confirm(msg)) run('logout', acc.id);
+      }}>{en ? 'Sign out' : 'Đăng xuất'}</button>}
+      <Popover title={en ? 'More' : 'Thêm'} className="menu-pop" up={false} triggerClass="icon-btn" trigger={<span>⋯</span>}>
+        {(close) => <>
+          <button className="pop-item" onClick={() => { close(); setLabel(acc.label ?? ''); setEditing(true); }}><span className="pi"><span>{en ? 'Rename' : 'Đổi tên'}</span></span></button>
+          {signedIn && <button className="pop-item" disabled={busy} onClick={() => { close(); run('login', acc.id); }}><span className="pi"><span>{en ? 'Sign in again' : 'Đăng nhập lại'}</span></span></button>}
+          <button className="pop-item" onClick={() => { close(); check(); }}><span className="pi"><span>{en ? 'Check again' : 'Kiểm tra lại'}</span></span></button>
+          {!isDefault && <button className="pop-item danger" onClick={() => { close(); removeIt(); }}><span className="pi"><span>{en ? 'Remove from SuperCha' : 'Xoá khỏi SuperCha'}</span></span></button>}
+        </>}
+      </Popover>
+    </div>
+  </div>;
+}
+
+/** Claude Code / Codex: list of accounts (each with its own config folder) + add form. */
+function AccountsPanel({ agent, data, onData, defaultStatus, tick, busy, run }) {
+  const { language } = useLanguage();
+  const en = language === 'en';
+  const [adding, setAdding] = useState(false);
+  const [label, setLabel] = useState('');
+  const [err, setErr] = useState(null);
+  const add = async (e) => {
+    e.preventDefault();
+    setErr(null);
+    try {
+      const r = await api.addAccount(agent.name, label);
+      const { added, ...rest } = r;
+      onData(rest);
+      setAdding(false); setLabel('');
+      run('login', added.id); // straight to the CLI's own sign-in for the new folder
+    } catch (e2) { setErr(e2.message); }
+  };
+  return <div className="acct-panel">
+    <div className="acct-head">
+      <span className="cli-account-label">{en ? 'Accounts' : 'Tài khoản'}</span>
+      <span className="grow" />
+      {!adding && <button className="btn ghost sm" disabled={busy} onClick={() => setAdding(true)}>+ {en ? 'Add account' : 'Thêm tài khoản'}</button>}
+    </div>
+    {(data?.accounts ?? []).map((a) => <AccountRow key={a.id} agent={agent} acc={a} active={data.active === a.id} defaultStatus={defaultStatus} tick={tick} busy={busy} run={run} onData={onData} en={en} />)}
+    {adding && <form className="acct-add" onSubmit={add}>
+      <input autoFocus value={label} maxLength={40} placeholder={en ? 'Name for this account, e.g. Work' : 'Đặt tên cho tài khoản, vd: Công việc'} onChange={(e) => setLabel(e.target.value)} />
+      <button className="btn primary sm" disabled={!label.trim()}>{en ? 'Create & sign in' : 'Tạo & đăng nhập'}</button>
+      <button type="button" className="btn ghost sm" onClick={() => { setAdding(false); setErr(null); }}>{en ? 'Cancel' : 'Huỷ'}</button>
+    </form>}
+    {err && <div className="u-err">{err}</div>}
+    <p className="muted small acct-note">
+      {en
+        ? <>Each account signs in through {agent.label} itself and keeps its own config folder. Pick the account per chat in the message box; chats on different accounts can run at the same time. Use only your own accounts. SuperCha never switches accounts by itself when usage runs out.</>
+        : <>Mỗi tài khoản đăng nhập bằng chính {agent.label} và có thư mục cấu hình riêng. Chọn tài khoản cho từng cuộc trò chuyện ở ô nhập tin; các cuộc trò chuyện dùng tài khoản khác nhau có thể chạy cùng lúc. Chỉ dùng tài khoản của chính bạn. SuperCha không tự đổi tài khoản khi hết hạn mức.</>}
+      {agent.name === 'codex' && (en ? ' OpenAI limits how many paid ChatGPT accounts one device can use.' : ' OpenAI giới hạn số tài khoản ChatGPT trả phí dùng trên một máy.')}
+      {agent.name === 'claude' && (en ? ' A new account starts without your ~/.claude settings, skills and plugins.' : ' Tài khoản mới không có sẵn cài đặt, skill và plugin trong ~/.claude.')}
+    </p>
+  </div>;
+}
+
+function CliCard({ agent, onChanged, accounts, onAccounts }) {
+  const key = 'cli-status:' + agent.name;
+  const multi = !!accounts; // Claude Code and Codex: several accounts, one config folder each
+  const [tick, setTick] = useState(0); // bumps when a sign-in task ends so account rows re-check
+  const [st, setSt] = useState(() => peekResource(key) ?? null);
   const [busy, setBusy] = useState(false);
-  const [task, setTask] = useState(null);
+  const [task, setTask] = useState(() => peekResource('cli-task:' + agent.name) ?? null);
   const [note, setNote] = useState(null);
   const [toggling, setToggling] = useState(false);
 
-  const check = async () => {
+  const check = async (refresh = true) => {
     setBusy(true);
     try {
-      const s = await api.cliStatus(agent.name);
+      const s = await readResource(key, () => api.cliStatus(agent.name, 'default'), refresh);
       setSt(s);
-      if (s.task) setTask(s.task); // a task started before this window was opened
+      if (s.task && !peekResource('cli-task:' + agent.name)) setTask(s.task); // a task started before this window was opened
     } catch (e) { setSt({ error: e.message }); }
     setBusy(false);
   };
-  useEffect(() => { if (agent.enabled !== false) check(); }, [agent.enabled]);
+  useEffect(() => { if (agent.enabled !== false && !peekResource(key)) check(false); }, [agent.enabled]);
   // Live task output; re-check status when the task ends (install / login just changed it).
   useEffect(() => api.onCliTask((t) => {
     if (t.agent !== agent.name) return;
-    setTask(t);
-    if (t.done) { check(); onChanged(); }
+    writeResource('cli-task:' + agent.name, t); setTask(t);
+    if (t.done) { check(); onChanged(agent.name); setTick(x => x + 1); }
   }), []);
 
-  const run = async (action) => {
+  const run = async (action, account) => {
     setNote(null);
     try {
-      const r = await api.cliAction(agent.name, action);
+      const r = await api.cliAction(agent.name, action, account);
       if (r.opened) setNote(translateUi('Đã mở trang tải về trong trình duyệt. Cài xong bấm ↻ để kiểm tra lại.'));
-      else setTask(r);
+      else { writeResource('cli-task:' + agent.name, r); setTask(r); }
     } catch (e) { setNote(e.message); }
   };
 
   const s = agent.setup ?? {};
   const installed = st?.installed;
   const running = task && !task.done;
-  const state = agent.enabled === false ? 'disabled' : !st ? 'checking' : !installed ? 'missing' : st.loggedIn ? 'ok' : 'nologin';
+  const anySignedIn = st?.loggedIn || (multi && accounts.accounts.some(a => a.signedIn));
+  const state = agent.enabled === false ? 'disabled' : !st ? 'checking' : !installed ? 'missing' : anySignedIn ? 'ok' : 'nologin';
   const stateText = { checking: 'Đang kiểm tra…', missing: 'Chưa cài', nologin: 'Chưa đăng nhập', ok: 'Đã kết nối', disabled: 'Đã tắt trong app' }[state];
 
   return (
@@ -90,14 +238,15 @@ function CliCard({ agent, onChanged }) {
           <div className="cli-name">{agent.label}{st?.version && <span className="cli-ver">v{st.version}</span>}</div>
           <div className="cli-sub"><span className={`dot-state ${state}`} />{translateUi(stateText)}</div>
         </div>
-        <label className="cli-enable"><span><T vi="Bật CLI" en="Enable CLI" /></span><input type="checkbox" role="switch" aria-label={agent.label} checked={agent.enabled !== false} disabled={toggling} onChange={async e => {
+        <label className="cli-enable"><span><T vi="Bật CLI" en="Enable CLI" /></span><input type="checkbox" className="switch" role="switch" aria-label={agent.label} checked={agent.enabled !== false} disabled={toggling} onChange={async e => {
           const enabled = e.target.checked; setToggling(true); setNote(null);
-          try { await api.setCliEnabled(agent.name, enabled); await onChanged(); } catch (e) { setNote(e.message); } finally { setToggling(false); }
+          try { await api.setCliEnabled(agent.name, enabled); invalidateResource(key); await onChanged(agent.name); } catch (e) { setNote(e.message); } finally { setToggling(false); }
         }} /></label>
-        <button disabled={agent.enabled === false} className={`icon-btn ${busy ? 'spin' : ''}`} title={translateUi('Kiểm tra lại')} onClick={async () => { await check(); onChanged(); }}><IconRefresh size={16} /></button>
+        <button disabled={agent.enabled === false} className={`icon-btn ${busy ? 'spin' : ''}`} title={translateUi('Kiểm tra lại')} onClick={async () => { await check(); onChanged(agent.name); }}><IconRefresh size={16} /></button>
       </div>
 
-      {agent.enabled !== false && st?.loggedIn && (
+      {multi && agent.enabled !== false && installed && <AccountsPanel agent={agent} data={accounts} onData={onAccounts} defaultStatus={st} tick={tick} busy={running} run={run} />}
+      {!multi && agent.enabled !== false && st?.loggedIn && (
         <div className="cli-account">
           <span className="cli-account-label"><T vi="Tài khoản" en="Account" /></span>
           <span className="cli-account-name">{translateUi(st.account)}</span>
@@ -109,18 +258,19 @@ function CliCard({ agent, onChanged }) {
       {agent.enabled !== false && state !== 'checking' && !running && (
         <div className="cli-actions">
           {!installed && s.install && <button className="btn primary sm" onClick={() => run('install')}>{s.install.url && <IconExternal size={14} />}{translateUi(s.install.label)}</button>}
-          {installed && !st?.loggedIn && s.login && <button className="btn primary sm" onClick={() => run('login')}>{translateUi(s.login.label)}</button>}
-          {installed && st?.loggedIn && s.login && <button className="btn ghost sm" onClick={() => run('login')}><T vi="Đổi tài khoản" en="Switch account" /></button>}
+          {!multi && installed && !st?.loggedIn && s.login && <button className="btn primary sm" onClick={() => run('login')}>{translateUi(s.login.label)}</button>}
+          {!multi && installed && st?.loggedIn && s.login && <button className="btn ghost sm" onClick={() => run('login')}><T vi="Đổi tài khoản" en="Switch account" /></button>}
           {installed && s.update && <button className="btn ghost sm" onClick={() => run('update')}>{translateUi(s.update.label)}</button>}
-          {installed && st?.loggedIn && s.logout && <button className="btn ghost sm" onClick={() => run('logout')}>{translateUi(s.logout.label)}</button>}
+          {!multi && installed && st?.loggedIn && s.logout && <button className="btn ghost sm" onClick={() => run('logout')}>{translateUi(s.logout.label)}</button>}
         </div>
       )}
       {agent.enabled === false && <p className="muted small"><T vi="Đã tắt: không chạy tác vụ mới hoặc tự kiểm tra CLI. Tác vụ đang chạy vẫn tiếp tục; bấm Dừng trong chat để hủy." en="Disabled: no new tasks or automatic CLI checks. Existing tasks continue; use Stop in chat to cancel." /></p>}
-      {task && <CliTask task={task} onClose={() => setTask(null)} />}
+      {task && <CliTask task={task} onClose={() => { writeResource('cli-task:' + agent.name, null); setTask(null); }} />}
       {note && <div className="cli-note">{note}</div>}
     </div>
   );
 }
+const IconChat = () => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.6A8 8 0 1 1 21 12z" /></svg>;
 export default function SettingsModal({
   tab,
   setTab,
@@ -130,8 +280,15 @@ export default function SettingsModal({
   policy,
   onPolicy,
   quota,
-  onRefreshQuota
+  onRefreshQuota,
+  busySend = 'queue',
+  accountsData,
+  onAccountsData,
+  look = { theme: 'dark', accent: 'default' },
+  onLook,
+  onBusySend
 }) {
+  const [scrolled, setScrolled] = useState(false); // frosted bar behind the close button once content scrolls
   const [busy, setBusy] = useState({});
   const [err, setErr] = useState({});
   useEffect(() => {
@@ -141,7 +298,7 @@ export default function SettingsModal({
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
   }, []);
-  const refresh = async name => {
+  const refresh = async (name, agentName = name, account) => {
     setBusy(b => ({
       ...b,
       [name]: true
@@ -151,7 +308,7 @@ export default function SettingsModal({
       [name]: null
     }));
     try {
-      await onRefreshQuota(name);
+      await onRefreshQuota(agentName, account);
     } catch (e) {
       setErr(x => ({
         ...x,
@@ -167,24 +324,40 @@ export default function SettingsModal({
     language
   } = useLanguage();
   const en = language === 'en';
-  const NAV = [['general', en ? 'Language' : translateUi("Ng\xF4n ng\u1EEF"), <IconTool size={16} />], ['extensions', 'Plugins & Skills', <IconTool size={16} />], ['computer', 'Computer use', <IconTool size={16} />], ['cli', translateUi("K\u1EBFt n\u1ED1i CLI"), <IconTool size={16} />], ['permissions', translateUi("Quy\u1EC1n"), <IconShield size={16} />], ['usage', translateUi("H\u1EA1n m\u1EE9c"), <IconGauge size={16} />]];
+  const NAV = [['general', en ? 'Language' : translateUi("Ng\xF4n ng\u1EEF"), <IconTool size={16} />], ['appearance', en ? 'Appearance' : 'Giao diện', <IconPalette />], ['chat', en ? 'Chat' : 'Trò chuyện', <IconChat />], ['extensions', 'Plugins & Skills', <IconTool size={16} />], ['computer', 'Computer use', <IconTool size={16} />], ['cli', translateUi("K\u1EBFt n\u1ED1i CLI"), <IconTool size={16} />], ['permissions', translateUi("Quy\u1EC1n"), <IconShield size={16} />], ['usage', translateUi("H\u1EA1n m\u1EE9c"), <IconGauge size={16} />]];
   return <div className="modal-backdrop" onMouseDown={e => {
     if (e.target === e.currentTarget) onClose();
   }}>
-      <div className="settings">
+      <div className={`settings ${scrolled ? 'scrolled' : ''}`}>
+        <div className="settings-topbar" aria-hidden="true" />
+        {/* Outside the scrolling body: stays in the corner while the content scrolls. */}
+        <button className="settings-close icon-btn" onClick={onClose} title={translateUi("\u0110\xF3ng (Esc)")}>✕</button>
         <nav className="settings-nav">
           <div className="settings-h"><T vi="Cài đặt" en="Settings" /></div>
           {NAV.map(([k, l, ic]) => <button key={k} className={`nav-item ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>{translateUi(ic)}{translateUi(l)}</button>)}
         </nav>
-        <section className="settings-body">
-          <button className="settings-close icon-btn" onClick={onClose} title={translateUi("\u0110\xF3ng (Esc)")}>✕</button>
+        <section className="settings-body" onScroll={e => setScrolled(e.currentTarget.scrollTop > 4)}>
 
           {['general', 'extensions', 'computer'].includes(tab) && <ExtensionsSettings tab={tab} />}
+          {tab === 'appearance' && <AppearanceSettings look={look} onLook={onLook} en={en} />}
+          {tab === 'chat' && <>
+              <h2><T vi="Trò chuyện" en="Chat" /></h2>
+              <p className="muted"><T vi="Khi agent đang trả lời mà bạn gửi thêm tin nhắn:" en="When you send a message while the agent is still answering:" /></p>
+              <div className="choice-list">
+                {[
+                  ['queue', <T vi="Đưa vào hàng đợi" en="Add to queue" />, <T vi="Tin nhắn chờ agent trả lời xong rồi mới gửi, theo đúng thứ tự. Bạn có thể bỏ tin đang chờ; bấm Dừng sẽ xoá cả hàng đợi." en="The message waits until the agent finishes, then sends in order. You can remove waiting messages; Stop also clears the queue." />],
+                  ['interrupt', <T vi="Gửi ngay lập tức" en="Send immediately" />, <T vi="Dừng câu trả lời hiện tại và gửi tin nhắn mới luôn. Phần agent đã làm vẫn được giữ lại." en="Stops the current answer and sends the new message right away. Work already done is kept." />],
+                ].map(([v, label, desc]) => <label key={v} className={`choice-row ${busySend === v ? 'on' : ''}`}>
+                    <input type="radio" name="busySend" checked={busySend === v} onChange={() => onBusySend?.(v)} />
+                    <span><b>{label}</b><span className="muted">{desc}</span></span>
+                  </label>)}
+              </div>
+            </>}
           {tab === 'cli' && <>
               <h2><T vi="Kết nối CLI" en="CLI connections" /></h2>
               <p className="muted"><T vi="SuperCha dùng chính các CLI đã cài trên máy và tài khoản bạn đã đăng nhập trong đó. Cài đặt, cập nhật và đăng nhập chạy ngay tại đây; đăng nhập sẽ mở trình duyệt để bạn xác nhận." en="SuperCha uses your installed CLIs and their signed-in accounts. Install, update and sign-in run right here; sign-in opens your browser to confirm." /></p>
               <div className="cli-list">
-                {agents.map(a => <CliCard key={a.name} agent={a} onChanged={onAgentsChanged} />)}
+                {agents.map(a => <CliCard key={a.name} agent={a} onChanged={onAgentsChanged} accounts={accountsData?.[a.name]} onAccounts={onAccountsData} />)}
               </div>
             </>}
 
@@ -210,17 +383,21 @@ export default function SettingsModal({
           {tab === 'usage' && <>
               <h2><T vi="Hạn mức" en="Usage" /></h2>
               <p className="muted"><T vi="Phần trăm là mức đã dùng trong từng khung thời gian." en="Percentages show usage within each time window." /></p>
-              {agents.filter(a => a.hasQuota && a.path && a.enabled !== false).map(a => <div key={a.name} className="usage-card">
+              {agents.filter(a => a.hasQuota && a.path && a.enabled !== false).flatMap(a => {
+                // One card per account when the CLI has several (quota is per account).
+                const accs = accountsData?.[a.name]?.accounts;
+                return accs?.length > 1 ? accs.map(acc => ({ a, acc, k: acc.id === 'default' ? a.name : a.name + '@' + acc.id })) : [{ a, acc: null, k: a.name }];
+              }).map(({ a, acc, k }) => <div key={k} className="usage-card">
                   <div className="u-head">
                     <AgentAvatar agent={a.name} size={18} />
-                    <span>{translateUi(a.label)}</span>
-                    {quota[a.name] && <span className="muted small"><T vi="cập nhật" en="updated" />{timeAgo(quota[a.name].checkedAt)}</span>}
+                    <span>{translateUi(a.label)}</span>{acc && <span className="msg-account">{accountName(acc)}</span>}
+                    {quota[k] && <span className="muted small"><T vi="cập nhật" en="updated" />{timeAgo(quota[k].checkedAt)}</span>}
                     <span className="grow" />
-                    <button className={`btn ghost sm ${busy[a.name] ? 'spin' : ''}`} onClick={() => refresh(a.name)}><IconRefresh size={13} /><T vi="Kiểm tra ngay" en="Check now" /></button>
+                    <button className={`btn ghost sm ${busy[k] ? 'spin' : ''}`} onClick={() => refresh(k, a.name, acc?.id)}><IconRefresh size={13} /><T vi="Kiểm tra ngay" en="Check now" /></button>
                   </div>
                   {a.name === 'claude' && <div className="muted small"><T vi={'Claude CLI không có lệnh xem hạn mức riêng: "Kiểm tra ngay" gửi 1 tin nhắn rất nhỏ tới Haiku. Hạn mức cũng tự cập nhật sau mỗi lần chat.'} en={'Claude CLI has no usage command: "Check now" sends one tiny message to Haiku. Usage also updates after every chat.'} /></div>}
-                  {err[a.name] && <div className="u-err">{translateUi(err[a.name])}</div>}
-                  {quota[a.name] ? <UsageBars quota={quota[a.name]} /> : <div className="u-empty"><T vi="Chưa có dữ liệu." en="No data yet." /></div>}
+                  {err[k] && <div className="u-err">{translateUi(err[k])}</div>}
+                  {quota[k] ? <UsageBars quota={quota[k]} /> : <div className="u-empty"><T vi="Chưa có dữ liệu." en="No data yet." /></div>}
                 </div>)}
             </>}
         </section>

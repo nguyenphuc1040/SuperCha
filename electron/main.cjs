@@ -17,6 +17,7 @@ const { PermissionServer } = require('./runtime/permissionServer.cjs');
 const { Orchestrator } = require('./runtime/orchestrator.cjs');
 const { Bus } = require('./services/bus.cjs');
 const { AgentService } = require('./services/agentService.cjs');
+const { Accounts } = require('./core/accounts.cjs');
 const { ChatService } = require('./services/chatService.cjs');
 const { ContextService } = require('./services/contextService.cjs');
 const { registerIpc } = require('./ipc/index.cjs');
@@ -36,7 +37,8 @@ async function boot() {
   await extensions.load();
 
   const bus = new Bus({ onFlush: () => store.save() });
-  agents = new AgentService({ store, bus });
+  const accounts = new Accounts({ store, root: path.join(userData, 'accounts') });
+  agents = new AgentService({ store, bus, accounts });
   const context = new ContextService({ store });
 
   let chat; // permission prompts need to know which thread a run belongs to
@@ -50,16 +52,17 @@ async function boot() {
 
   const hookSettingsPath = await ws.writeHookSettings(userData, path.join(__dirname, 'hooks', 'permission-hook.cjs'));
   const orchestrator = new Orchestrator({
+    accountEnv: (agent, id) => accounts.envFor(agent, accounts.resolve(agent, id)),
     runner, permissions, hookSettingsPath, extensions,
     isAgentEnabled: (name) => agents.isEnabled(name),
     hookEnv: { SUPERCHA_PORT: String(port), SUPERCHA_TOKEN: permissions.token },
     contextFor: (cwd, agent, extraDirs) => context.contextFor(cwd, agent, extraDirs),
   });
-  chat = new ChatService({ store, bus, orchestrator, agents, attachments });
+  chat = new ChatService({ store, bus, orchestrator, agents, attachments, accounts });
   context.chat = chat;
   runner.on('event', (ev) => chat.onAgentEvent(ev));
 
-  registerIpc({ getWindow: () => win, store, permissions, chat, agents, context, extensions, attachments });
+  registerIpc({ getWindow: () => win, store, permissions, chat, agents, context, extensions, attachments, accounts });
   agents.warmUp();
   return bus;
 }
@@ -77,9 +80,16 @@ function createWindow(bus) {
   win = new BrowserWindow({
     width: 1360, height: 880, minWidth: 820, minHeight: 560,
     backgroundColor: '#212121', title: 'SuperCha',
+    icon: path.join(__dirname, '..', 'public', 'brand', 'supercha-logo.png'),
+    // No system title bar: the app draws its own (src/components/TitleBar.jsx), including
+    // macOS-style close / minimize / zoom buttons on Windows. macOS keeps its real ones.
+    titleBarStyle: 'hidden',
+    ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 14, y: 13 } } : {}),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   bus.setWindow(win);
+  const sendMax = () => bus.send('window:state', { maximized: win.isMaximized(), fullscreen: win.isFullScreen() });
+  for (const ev of ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) win.on(ev, sendMax);
   win.setMenuBarVisibility(false);
   if (process.env.VITE_DEV_SERVER_URL) win.loadURL(process.env.VITE_DEV_SERVER_URL);
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));

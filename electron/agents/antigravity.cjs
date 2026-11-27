@@ -67,10 +67,7 @@ const adapter = {
     let error = null;
     try { await adapter.fetchQuota(); loggedIn = true; }
     catch (e) { error = e.message.slice(0, 200); }
-    // agy keeps the signed-in Google account in ~/.gemini/google_accounts.json ({ active: email }).
-    let account = null;
-    try { account = JSON.parse(require('node:fs').readFileSync(require('node:path').join(require('node:os').homedir(), '.gemini', 'google_accounts.json'), 'utf8')).active ?? null; } catch { /* not signed in */ }
-    return { version: v.stdout.trim().split(/\s/)[0] || null, loggedIn, account: loggedIn ? account ?? 'Tài khoản Google' : null, detail: loggedIn ? 'Google' : null, error };
+    return { version: v.stdout.trim().split(/\s/)[0] || null, loggedIn, account: loggedIn ? 'Tài khoản Google' : null, detail: loggedIn ? 'Google' : null, error };
   },
   // `/usage` is answered locally by the CLI: no model call, no quota spent.
   async fetchQuota() {

@@ -3,11 +3,21 @@
 // every call says which folder (cwd) and which agent session to use.
 const path = require('node:path');
 const fsp = require('node:fs/promises');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { adaptersFor } = require('../agents/index.cjs');
 const ws = require('../core/workspace.cjs');
 const { writeContextFile } = require('../core/context.cjs');
+const { WORK_GUIDE } = require('../core/guide.cjs');
+
+/** SuperCha's own MCP server: the update_plan tool behind the progress checklist in the chat. */
+const progressServer = () => ({
+  supercha: {
+    command: process.execPath,
+    args: [path.join(__dirname, '..', 'progress-server.cjs')],
+    env: { ELECTRON_RUN_AS_NODE: '1' }, // when SuperCha runs inside Electron, run the script as plain Node
+  },
+});
 
 const ROUTES = [
   { agent: 'claude', re: /\b(plan|architect|design|review|refactor|explain|why|audit|security|kế hoạch|kiến trúc|giải thích|review)\b/i },
@@ -28,9 +38,11 @@ function git(cwd, args) {
 
 class Orchestrator {
   /** contextFor(cwd, agent, extraDirs) -> Promise<string|null>: project context for the agent (core/context.cjs). */
-  constructor({ runner, permissions, hookSettingsPath, hookEnv, contextFor, extensions, isAgentEnabled = () => true }) {
+  constructor({ runner, permissions, hookSettingsPath, hookEnv, contextFor, extensions, isAgentEnabled = () => true, accountEnv = () => ({}) }) {
+    this.accountEnv = accountEnv; // (agent, accountId?) -> env selecting that account's config folder
     this.isAgentEnabled = isAgentEnabled;
     this.extensions = extensions;
+    this.contextVersions = new Map();
     this.contextFor = contextFor ?? (async () => null);
     this.runner = runner;
     this.permissions = permissions;
@@ -43,14 +55,22 @@ class Orchestrator {
    * Attach project context the way each CLI supports best (adapter.contextMode):
    *   'file'    Claude: --append-system-prompt-file (re-sent every turn, survives compaction)
    *   'acp'     Antigravity: ACP _meta.antigravity.systemPrompt.append
-   *   'prepend' others: prepended to the first message of a session
+   *   'prepend' others: versioned snapshot on first use or context changes
    */
   async applyContext(agentName, adapter, ctx, prompt, context) {
     if (!context) return prompt;
     const mode = adapter.contextMode ?? (adapter.protocol === 'acp' ? 'acp' : 'prepend');
     if (mode === 'file') { ctx.systemPromptFile = await writeContextFile(ctx.cwd, agentName, context); return prompt; }
     if (mode === 'acp') { ctx.systemAppend = context; return prompt; }
-    return ctx.sessionId ? prompt : `${context}\n\n---\n\n# Task\n${prompt}`;
+    ctx.contextVersion = createHash('sha256').update(context).digest('hex');
+    const key = this.contextKey(agentName, ctx.cwd, ctx.sessionId);
+    const knownVersion = ctx.knownContextVersion || this.contextVersions.get(key);
+    if (ctx.sessionId && knownVersion === ctx.contextVersion) return prompt;
+    return `# Current SuperCha context snapshot\nThis replaces earlier SuperCha context snapshots. Use current rules and enabled skills; verify background facts.\n\n${context}\n\n---\n\n# Current task\n${prompt}`;
+  }
+
+  contextKey(agent, cwd, sessionId) {
+    return JSON.stringify([path.resolve(cwd), agent, sessionId]);
   }
 
   /**
@@ -65,9 +85,10 @@ class Orchestrator {
     const listed = attachments.filter((a) => !images.includes(a));
     if (images.length) ctx.images = images;
     if (!listed.length) return prompt;
-    ctx.extraDirs = [...new Set([...(ctx.extraDirs ?? []), ...listed.map((a) => path.dirname(a.path))])];
-    const lines = listed.map((a) => `- ${a.name}: ${a.path}`).join('\n');
-    return `${prompt}\n\n---\nThe user attached these files (read them with your file tools; they are outside the project folder):\n${lines}`;
+    // Folders are granted as-is; for files, the folder that holds the copy.
+    ctx.extraDirs = [...new Set([...(ctx.extraDirs ?? []), ...listed.map((a) => (a.kind === 'folder' ? a.path : path.dirname(a.path)))])];
+    const lines = listed.map((a) => `- ${a.kind === 'folder' ? '[folder] ' : ''}${a.name}: ${a.path}`).join('\n');
+    return `${prompt}\n\n---\nThe user attached these files/folders (use your file tools to read them; they may be outside the project folder, and you have access to them):\n${lines}`;
   }
 
   /**
@@ -76,7 +97,7 @@ class Orchestrator {
    *   attachments: [{ path, kind: 'image'|'file', mime, name }] (validated by core/attachments.cjs)
    * Resolves with { ok, code, text, sessionId }.
    */
-  async runAgent(agentName, prompt, { cwd, extraDirs = [], attachments = [], autonomy = 'ask', model = '', effort = '', sessionId = null, meta = {}, runId = randomUUID(), context = true } = {}) {
+  async runAgent(agentName, prompt, { cwd, extraDirs = [], attachments = [], autonomy = 'ask', model = '', effort = '', sessionId = null, knownContextVersion = null, meta = {}, runId = randomUUID(), context = true, workGuide = true, account = null } = {}) {
     if (!this.isAgentEnabled(agentName)) throw new Error('CLI disabled in Settings: ' + agentName);
     if (!cwd) throw new Error('No project folder');
     const adapter = (await adaptersFor(cwd))[agentName];
@@ -84,12 +105,12 @@ class Orchestrator {
     await ws.ensure(cwd);
     // Project MCP servers (.supercha/mcp.json) + enabled plugins + computer use.
     const mcp = await ws.readMcp(cwd);
-    mcp.mcpServers = { ...this.extensions?.servers(), ...mcp.mcpServers };
+    mcp.mcpServers = { ...this.extensions?.servers(), ...mcp.mcpServers, ...progressServer() };
     const mergedMcp = path.join(ws.paths(cwd).dir, 'cache', 'runtime-mcp.json');
     await fsp.mkdir(path.dirname(mergedMcp), { recursive: true });
     await fsp.writeFile(mergedMcp, JSON.stringify(mcp, null, 2));
     const ctx = {
-      cwd, extraDirs, autonomy, model, effort, sessionId,
+      cwd, extraDirs, autonomy, model, effort, sessionId, knownContextVersion,
       mcpConfigPath: Object.keys(mcp.mcpServers ?? {}).length ? mergedMcp : null,
       mcpServers: mcp.mcpServers,
       hookSettingsPath: this.hookSettingsPath,
@@ -98,21 +119,32 @@ class Orchestrator {
     if (context) {
       try { contextText = await this.contextFor(cwd, agentName, extraDirs); } catch { /* run without context rather than fail */ }
     }
-    // Installed skills travel with the project context (system prompt), not inside every message.
-    const skills = this.extensions?.context();
-    if (skills) contextText = contextText ? `${contextText}\n\n## Installed skills\n${skills}` : skills;
+    // Discover enabled skills by compact metadata; load full instructions only as needed.
+    const skills = this.extensions?.prepareContext ? await this.extensions.prepareContext(cwd) : this.extensions?.context();
+    if (skills) {
+      const block = skills.startsWith('#') ? skills : `## Enabled SuperCha skills\n${skills}`;
+      contextText = contextText ? `${contextText}\n\n${block}` : block;
+    }
+    // The working guide is available even with
+    // project context switched off. Turned off per run with workGuide:false.
+    if (workGuide !== false) contextText = contextText ? `${WORK_GUIDE}\n\n${contextText}` : WORK_GUIDE;
     prompt = await this.applyContext(agentName, adapter, ctx, prompt, contextText);
     prompt = this.applyAttachments(adapter, ctx, prompt, attachments);
     if (meta.pipelineId) this.pipelines.get(meta.pipelineId)?.runIds.add(runId);
     this.permissions.runAutonomy.set(runId, autonomy);
     try {
       if (!this.isAgentEnabled(agentName)) throw new Error('CLI disabled in Settings: ' + agentName);
-      return await this.runner.start({
+      const result = await this.runner.start({
         agentName, adapter, prompt, ctx, runId, meta,
-        env: this.hookEnv,
+        env: { ...this.hookEnv, ...this.accountEnv(agentName, account) },
         // ACP agents ask in-process; Claude asks through its PreToolUse hook instead.
         onPermission: (req) => this.permissions.ask({ ...req, runId, agentName, cwd }),
       });
+      if (result.ok && ctx.contextVersion && (result.sessionId || sessionId)) {
+        this.contextVersions.set(this.contextKey(agentName, cwd, result.sessionId || sessionId), ctx.contextVersion);
+        if (this.contextVersions.size > 400) this.contextVersions.delete(this.contextVersions.keys().next().value);
+      }
+      return ctx.contextVersion ? { ...result, contextVersion: ctx.contextVersion } : result;
     } finally {
       this.permissions.cancelRun(runId);
       this.permissions.runAutonomy.delete(runId);

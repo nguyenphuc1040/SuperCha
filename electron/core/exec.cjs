@@ -4,11 +4,11 @@ const cp = require('node:child_process');
 const spawn = require('cross-spawn');
 
 /** Run a command to completion and capture its output. Never throws. */
-function execCapture(command, args, { cwd = os.tmpdir(), input = null, timeout = 60000 } = {}) {
+function execCapture(command, args, { cwd = os.tmpdir(), input = null, timeout = 60000, env = {} } = {}) {
   return new Promise((resolve) => {
     let stdout = '', stderr = '';
     let child;
-    try { child = spawn(command, args, { cwd, windowsHide: true, env: { ...process.env, NO_COLOR: '1' } }); }
+    try { child = spawn(command, args, { cwd, windowsHide: true, env: { ...process.env, ...env, NO_COLOR: '1' } }); }
     catch (err) { resolve({ code: -1, stdout, stderr: err.message }); return; }
     const timer = setTimeout(() => child.kill(), timeout);
     child.stdout.on('data', (d) => (stdout += d));

@@ -119,3 +119,28 @@ test('codex rate limits from app-server become quota bars', () => {
   assert.throws(() => AGENTS.codex.codexQuota({}), /hạn mức/);
   assert.equal(AGENTS.codex.freeQuota, true);
 });
+
+test('plans from every CLI become one progress block', () => {
+  const { applyEvent, newRunMessage } = require('../electron/core/messages.cjs');
+  const { classify } = require('../electron/runtime/permissionServer.cjs');
+  const m = newRunMessage({ id: 'm', agent: 'claude' });
+  // SuperCha's MCP tool as Claude names it
+  applyEvent(m, { kind: 'tool_call', id: 't1', tool: 'mcp__supercha__update_plan', input: { steps: [{ title: 'Đọc code', status: 'in_progress' }, { title: 'Sửa lỗi', status: 'pending' }] } });
+  applyEvent(m, { kind: 'tool_result', id: 't1', output: 'Plan updated' });
+  applyEvent(m, { kind: 'tool_call', id: 't2', tool: 'mcp__supercha__update_plan', input: { steps: [{ title: 'Đọc code', status: 'completed' }, { title: 'Sửa lỗi', status: 'in_progress' }] } });
+  assert.deepEqual(m.blocks.map((b) => b.type), ['plan'], 'one plan block, no tool lines');
+  assert.deepEqual(m.blocks[0].steps.map((s) => s.status), ['completed', 'in_progress']);
+  // Claude's native TodoWrite, Codex's todo_list item, ACP plan, agy's MCP bridge
+  const c = newRunMessage({ id: 'c' });
+  applyEvent(c, { kind: 'tool_call', id: 'x', tool: 'TodoWrite', input: { todos: [{ content: 'A', status: 'completed', activeForm: 'Doing A' }, { content: 'B', status: 'in_progress', activeForm: 'Doing B' }] } });
+  assert.equal(c.blocks[0].steps[1].active, 'Doing B');
+  const codex = AGENTS.codex.parse(JSON.stringify({ type: 'item.updated', item: { id: 'p', type: 'todo_list', items: [{ text: 'A', completed: true }, { text: 'B', completed: false }, { text: 'C', completed: false }] } }));
+  assert.deepEqual(codex[0].steps.map((s) => s.status), ['completed', 'in_progress', 'pending']);
+  const { mapUpdate } = require('../electron/runtime/acpClient.cjs');
+  assert.equal(mapUpdate({ sessionUpdate: 'plan', entries: [{ content: 'A', status: 'in_progress' }] })[0].kind, 'plan');
+  const agy = newRunMessage({ id: 'a' });
+  applyEvent(agy, { kind: 'tool_call', id: 'y', tool: 'call_mcp_tool', input: { ServerName: 'supercha', ToolName: 'update_plan', Arguments: JSON.stringify({ steps: [{ title: 'A', status: 'pending' }] }) } });
+  assert.equal(agy.blocks[0].type, 'plan');
+  // the progress tool never asks for permission
+  assert.equal(classify('mcp__supercha__update_plan', {}), 'read');
+});

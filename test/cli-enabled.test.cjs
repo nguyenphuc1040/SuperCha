@@ -7,7 +7,8 @@ test('CLI switches persist and block status, quota, models and setup calls', asy
   let saved = 0;
   const store = { data: { prefs: {} }, save() { saved++; } };
   const svc = new AgentService({ store, bus: { send() {} } });
-  assert.equal(svc.isEnabled('antigravity'), true);
+  assert.equal(svc.isEnabled('antigravity'), false, 'Antigravity starts switched off');
+  assert.equal(svc.isEnabled('claude'), true);
   svc.setEnabled('antigravity', false);
   const restored = new AgentService({ store, bus: {} });
   assert.equal(restored.isEnabled('antigravity'), false);

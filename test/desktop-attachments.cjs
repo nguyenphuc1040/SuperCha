@@ -25,7 +25,7 @@ const now = Date.now();
 fs.writeFileSync(path.join(temp, 'supercha-data.json'), JSON.stringify({
   projects: [{ id: 'p', name: 'Demo', folders: [proj], path: proj }],
   threads: [{ id: 't', projectId: 'p', title: 'Attachments', agent: 'claude', sessions: {}, createdAt: now, updatedAt: now, messages: [
-    { id: 'u', role: 'user', text: 'Review this mockup against the spec', ts: now, attachments: [{ path: attImg, kind: 'image', name: 'mockup.png' }, { path: attDoc, kind: 'file', name: 'spec.md', size: 6 }] },
+    { id: 'u', role: 'user', text: 'Review this mockup against the spec', ts: now, attachments: [{ path: attImg, kind: 'image', name: 'mockup.png' }, { path: attDoc, kind: 'file', name: 'spec.md', size: 6 }, { path: path.join(proj, 'Assets'), kind: 'folder', name: 'Assets' }] },
     { id: 'r', role: 'assistant', kind: 'run', agent: 'claude', status: 'done', ts: now, blocks: [{ type: 'text', text: 'I updated the icon at `Assets/icon.png`.' }, { type: 'image', src: path.join(proj, 'Assets', 'icon.png') }] },
   ] }],
   prefs: { language: 'vi' }, quota: {},
@@ -46,7 +46,22 @@ app.on('browser-window-created', (_e, win) => {
       await js(`[...document.querySelectorAll('.thread')].find(t=>t.textContent.includes('Attachments')).click();`);
       for (let i = 0; i < 30; i++) { if (await js(`return document.querySelectorAll('.in-bubble img[src^="data:"]').length===1 && !!document.querySelector('.msg-images img[src^="data:"]')`)) break; await wait(200); }
       const thread = await js(`return { bubbleImages: document.querySelectorAll('.in-bubble img[src^="data:"]').length, bubbleFiles: [...document.querySelectorAll('.in-bubble .att-name')].map(e=>e.textContent), answerImage: !!document.querySelector('.msg-images img[src^="data:"]') }`);
-      if (thread.bubbleImages !== 1 || thread.bubbleFiles[0] !== 'spec.md' || !thread.answerImage) throw Error('thread: ' + JSON.stringify(thread));
+      if (thread.bubbleImages !== 1 || thread.bubbleFiles[0] !== 'spec.md' || thread.bubbleFiles[1] !== 'Assets' || !thread.answerImage) throw Error('thread: ' + JSON.stringify(thread));
+      if (!(await js(`return !!document.querySelector('.in-bubble .att-folder')`))) throw Error('folder chip missing');
+      // image actions: hover buttons + right-click menu (no click on "reveal": it would open Explorer)
+      const actions = await js(`return document.querySelectorAll('.msg-images .local-image-actions button').length`);
+      if (actions !== 2) throw Error('hover actions: ' + actions);
+      await js(`const img=document.querySelector('.msg-images img'); img.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:200,clientY:200}));`);
+      await wait(150);
+      const menu = await js(`return [...document.querySelectorAll('.image-menu .menu-item')].map(b=>b.textContent.trim())`);
+      if (menu.length !== 3 || !menu[0].includes('File Explorer')) throw Error('image menu: ' + menu);
+      await js(`document.body.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));`); await wait(100);
+      // preload exposes the real-path helper (synthetic files have no path: empty string, no throw)
+      const pf = await js(`return typeof window.supercha.pathForFile === 'function' && window.supercha.pathForFile(new File(['x'],'x.txt')) === ''`);
+      if (!pf) throw Error('pathForFile missing');
+      // revealing a missing file reports an error instead of crashing
+      const miss = await js(`return window.supercha.revealFile('C:/definitely/missing.png').then(()=>'no error',e=>'error')`);
+      if (miss !== 'error') throw Error('reveal of a missing file should fail');
       // drop a file onto the composer
       await js(`
         const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aY9sAAAAASUVORK5CYII='),c=>c.charCodeAt(0));
@@ -67,6 +82,9 @@ app.on('browser-window-created', (_e, win) => {
       // click the answer image -> zoom viewer
       await js(`document.querySelector('.msg-images img').click();`); await wait(200);
       if (!(await js(`return !!document.querySelector('.image-viewer')`))) throw Error('viewer did not open');
+      const vb = await js(`return [...document.querySelectorAll('.image-viewer .viewer-bar .btn')].length`);
+      if (vb !== 3) throw Error('viewer buttons: ' + vb);
+      await shot('a2-viewer');
       finish(null);
     } catch (e) { finish(e.message); }
   });

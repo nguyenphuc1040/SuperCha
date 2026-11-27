@@ -10,11 +10,11 @@ const DEFAULT_EFFORTS = ['low', 'medium', 'high'];
  * Ask `codex app-server` (the JSON-RPC server Codex Desktop uses) a few read-only questions.
  * No model call, no quota used. Returns { [method]: result | { error } }.
  */
-function appServer(methods, { timeout = 30000 } = {}) {
+function appServer(methods, { timeout = 30000, env = {} } = {}) {
   const spawn = require('cross-spawn');
   return new Promise((resolve, reject) => {
     let child;
-    try { child = spawn('codex', ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }); }
+    try { child = spawn('codex', ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, ...env } }); }
     catch (err) { reject(err); return; }
     const results = {};
     const pending = new Map();
@@ -43,6 +43,21 @@ function appServer(methods, { timeout = 30000 } = {}) {
       resolve(results);
     })().catch((err) => { clearTimeout(timer); child.kill(); reject(err); });
   });
+}
+
+/**
+ * Images Codex generated in a session (its image tool writes to ~/.codex/generated_images/<session>/).
+ * Returned when created between `since` and `until`, so each answer gets its own images even if
+ * Codex failed to copy them into the project.
+ */
+function generatedImages(sessionId, since, until = Infinity, env = {}) {
+  if (!sessionId) return [];
+  const dir = path.join(env.CODEX_HOME || process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'generated_images', sessionId);
+  let files;
+  try { files = fs.readdirSync(dir); } catch { return []; }
+  return files.filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f)).map((f) => path.join(dir, f))
+    .map((p) => ({ p, t: fs.statSync(p).mtimeMs })).filter(({ t }) => t >= since - 2000 && t <= until)
+    .sort((a, b) => a.t - b.t).map(({ p }) => p);
 }
 
 /** "300" minutes -> "5 giờ", "10080" -> "7 ngày" (the UI translates these). */
@@ -90,7 +105,7 @@ function parseCodex(line) {
   if (!ev) return line.trim() ? [{ kind: 'raw', text: line }] : [];
   const out = [];
   if (ev.type === 'thread.started') out.push({ kind: 'session', sessionId: ev.thread_id });
-  else if (ev.type === 'item.started' || ev.type === 'item.completed') {
+  else if (ev.type === 'item.started' || ev.type === 'item.updated' || ev.type === 'item.completed') {
     const it = ev.item ?? {};
     const done = ev.type === 'item.completed';
     switch (it.type) {
@@ -108,6 +123,8 @@ function parseCodex(line) {
         else out.push({ kind: 'tool_result', id: it.id, output: contentToText(it.result?.content ?? it.result), isError: it.status === 'failed' });
         break;
       case 'error': out.push(warningOrError(it.message ?? '')); break;
+      // Codex's own plan tool: { items: [{ text, completed }] } (started / updated / completed).
+      case 'todo_list': out.push({ kind: 'plan', steps: (it.items ?? []).map((x, i, all) => ({ title: x.text, status: x.completed ? 'completed' : all.findIndex((y) => !y.completed) === i ? 'in_progress' : 'pending' })).filter((s) => s.title) }); break;
       default: break;
     }
   } else if (ev.type === 'turn.completed') out.push({ kind: 'result', ok: true, text: '', usage: ev.usage });
@@ -121,7 +138,7 @@ module.exports = {
   command: 'codex',
   strengths: 'fast implementation, running tests',
   supportsApprovalUi: false,
-  // No system-prompt flag: context is prepended to the first message of a session.
+  // No system-prompt flag: versioned context is prepended when new or changed.
   contextMode: 'prepend',
   freeQuota: true, // app-server answers rate limits without a model call
   ownRuleFiles: ['AGENTS.md'],
@@ -169,15 +186,16 @@ module.exports = {
     login: { label: 'Đăng nhập', command: 'codex login' },
     logout: { label: 'Đăng xuất', command: 'codex logout' },
   },
-  async status() {
-    const v = await execCapture('codex', ['--version'], { timeout: 30000 });
-    const a = await execCapture('codex', ['login', 'status'], { timeout: 30000 });
+  // env: the account's config folder (CODEX_HOME), {} for the default account.
+  async status(env = {}) {
+    const v = await execCapture('codex', ['--version'], { timeout: 30000, env });
+    const a = await execCapture('codex', ['login', 'status'], { timeout: 30000, env });
     const line = (a.stdout || a.stderr).trim().split(/\r?\n/).find((l) => /logged|not/i.test(l)) || '';
     const version = v.stdout.trim().split(/\s/).pop() || null;
     if (a.code !== 0) return { version, loggedIn: false, account: null, error: line || null };
     // Signed in: ask app-server who (email, workspace, plan); fall back to the login status line.
     try {
-      const acc = (await appServer([['account/read', { refreshToken: false }]]))['account/read']?.account;
+      const acc = (await appServer([['account/read', { refreshToken: false }]], { env }))['account/read']?.account;
       if (acc) {
         return {
           version, loggedIn: true,
@@ -190,12 +208,13 @@ module.exports = {
   },
 
   // Rate limits come from app-server (account/rateLimits/read): read-only, no quota used.
-  async fetchQuota() {
-    const r = await appServer([['account/rateLimits/read', undefined]]);
+  async fetchQuota(env = {}) {
+    const r = await appServer([['account/rateLimits/read', undefined]], { env });
     const rl = r['account/rateLimits/read'];
     if (!rl || rl.error) throw new Error(rl?.error ?? 'Codex không trả về thông tin hạn mức');
     return codexQuota(rl);
   },
 
+  generatedImages,
   parseCodex, codexQuota,
 };

@@ -5,6 +5,7 @@ const path = require('node:path');
 const ws = require('../core/workspace.cjs');
 const ctx = require('../core/context.cjs');
 const { AGENTS } = require('../agents/index.cjs');
+const { WORK_GUIDE } = require('../core/guide.cjs');
 
 class ContextService {
   constructor({ store }) {
@@ -39,7 +40,10 @@ class ContextService {
     ]);
     return {
       enabled: p.contextEnabled !== false,
-      preview: built.text, chars: built.chars, parts: built.parts,
+      // What the agent really gets: the working guide (always) + project context.
+      preview: `${WORK_GUIDE}
+
+${built.text}`, chars: built.chars, guideChars: WORK_GUIDE.length, parts: built.parts,
       scanMd: scans.map((s) => s.md).join('\n\n'), scanAt: scans[0].at, projectMd, memoryMd,
       rules: rules.map((r) => ({ path: r.path, chars: r.text.length, readsItself: Object.keys(AGENTS).filter((a) => ctx.readsItself(a, r)) })),
     };

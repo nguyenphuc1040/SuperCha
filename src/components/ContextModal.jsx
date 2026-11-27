@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import AgentAvatar from './AgentAvatar.jsx';
 import { IconRefresh, IconSparkle, IconFolder, IconEdit } from './Icons.jsx';
 import { agentMeta, timeAgo } from '../lib/agents.js';
+import { peekResource, readResource } from '../lib/resourceCache.js';
 const api = window.supercha;
 const tokens = chars => `~${Math.round(chars / 3.6 / 100) / 10}k token`;
 const PART_LABEL = {
@@ -45,22 +46,24 @@ export default function ContextModal({
   onClose,
   onDeepStarted
 }) {
+  const [scrolled, setScrolled] = useState(false); // frosted bar behind the close button once content scrolls
   const [tab, setTab] = useState('overview');
-  const [data, setData] = useState(null);
+  const cacheKey = 'context:' + project.id + ':' + JSON.stringify(project.folders ?? [project.path]);
+  const [data, setData] = useState(() => peekResource(cacheKey) ?? null);
   const [busy, setBusy] = useState(false);
   const [deepAgent, setDeepAgent] = useState(defaultAgent);
   const [err, setErr] = useState(null);
-  const load = async () => {
+  const load = async (refresh = true) => {
     try {
-      setData(await api.contextGet(project.id));
+      setData(await readResource(cacheKey, () => api.contextGet(project.id), refresh));
       setErr(null);
     } catch (e) {
       setErr(e.message);
     }
   };
   useEffect(() => {
-    load();
-  }, [project.id]);
+    load(false);
+  }, [cacheKey]);
   useEffect(() => {
     const esc = e => {
       if (e.key === 'Escape') onClose();
@@ -70,9 +73,7 @@ export default function ContextModal({
   }, []);
   const rescan = async () => {
     setBusy(true);
-    await api.contextRescan(project.id);
-    await load();
-    setBusy(false);
+    try { await api.contextRescan(project.id); await load(); } catch(e) { setErr(e.message); } finally { setBusy(false); }
   };
   const toggle = async v => {
     await api.contextToggle(project.id, v);
@@ -92,14 +93,17 @@ export default function ContextModal({
   return <div className="modal-backdrop" onMouseDown={e => {
     if (e.target === e.currentTarget) onClose();
   }}>
-      <div className="settings">
+      <div className={`settings ${scrolled ? 'scrolled' : ''}`}>
+        <div className="settings-topbar" aria-hidden="true" />
+        {/* Outside the scrolling body: stays in the corner while the content scrolls. */}
+        <button className="settings-close icon-btn" onClick={onClose} title={translateUi("\u0110\xF3ng (Esc)")}>✕</button>
+        <button className={`context-refresh icon-btn ${busy ? 'spin' : ''}`} disabled={busy} title={isEn() ? 'Refresh context' : 'Làm mới ngữ cảnh'} onClick={async () => { setBusy(true); try { await load(); } finally { setBusy(false); } }}><IconRefresh size={15} /></button>
         <nav className="settings-nav">
           <div className="settings-h"><T vi="Ngữ cảnh dự án" en="Project context" /></div>
           <div className="ctx-proj"><IconFolder size={14} /> {translateUi(project.name)}</div>
           {NAV.map(([k, l]) => <button key={k} className={`nav-item ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>{translateUi(l)}</button>)}
         </nav>
-        <section className="settings-body">
-          <button className="settings-close icon-btn" onClick={onClose} title={translateUi("\u0110\xF3ng (Esc)")}>✕</button>
+        <section className="settings-body" onScroll={e => setScrolled(e.currentTarget.scrollTop > 4)}>
           {err && <div className="err-box">{translateUi(err)}</div>}
           {!data && !err && <div className="muted"><T vi="Đang quét dự án…" en="Scanning project…" /></div>}
 

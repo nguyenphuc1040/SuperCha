@@ -42,10 +42,10 @@ export function ModelMenu({
   const total = agents.reduce((n, a) => n + (models[a.name]?.length ?? 0), 0);
   return <Popover title={translateUi("Ch\u1ECDn model")} className="menu-pop model-pop" trigger={<><AgentAvatar agent={agent} size={14} /><span>{translateUi(label)}</span></>}>
       {close => <>
-          {total > 12 && <div className="pop-search"><IconSearch size={14} /><input autoFocus placeholder={translateUi("T\xECm model\u2026")} value={q} onChange={e => setQ(e.target.value)} /></div>}
+          {total > 0 && <div className="pop-search"><IconSearch size={14} /><input autoFocus placeholder={translateUi("T\xECm model\u2026")} value={q} onChange={e => setQ(e.target.value)} /></div>}
           <div className="pop-scroll">
             {agents.map(a => {
-          const list = (models[a.name] ?? []).filter(m => !q || m.name.toLowerCase().includes(q.toLowerCase()) || m.id.includes(q.toLowerCase()));
+          const list = (models[a.name] ?? []).filter(m => !q || m.name.toLowerCase().includes(q.toLowerCase()) || m.id.toLowerCase().includes(q.toLowerCase()));
           const connected = !!a.path && a.enabled !== false;
           const isOpen = q || expanded === a.name || expanded == null && a.name === agent;
           return <div key={a.name} className="pop-group">
@@ -60,7 +60,7 @@ export function ModelMenu({
               onOpenSettings('cli');
             }}><T vi="Kết nối" en="Connect" />{translateUi(a.label)}<T vi="trong Cài đặt →" en="in Settings →" /></button>}
                   {isOpen && connected && !models[a.name] && <div className="pop-note"><T vi="Đang tải model…" en="Loading models…" /></div>}
-                  {isOpen && connected && list.map(m => <button key={m.id || 'default'} className="pop-item" onClick={() => {
+                  {isOpen && connected && list.map(m => <button key={m.id || 'default'} className="pop-item" title={[translateUi(m.name), translateUi(m.desc)].filter(Boolean).join(" — ")} onClick={() => {
               onChange(a.name, m.id);
               close();
             }}>

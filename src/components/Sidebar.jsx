@@ -84,7 +84,7 @@ export default function Sidebar({
   const [showAll, setShowAll] = useState({});
   return <aside className="sidebar">
       <div className="side-top">
-        <div className="logo"><span className="logo-mark">S</span>SuperCha</div>
+        <span className="side-top-label"><T vi="Dự án & trò chuyện" en="Projects & chats" /></span>
         <button className="icon-btn" title={translateUi("Cu\u1ED9c tr\xF2 chuy\u1EC7n m\u1EDBi")} onClick={() => onNewChat(currentProjectId)}><IconEdit /></button>
       </div>
 

@@ -4,11 +4,15 @@ import Sidebar from './components/Sidebar.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import ContextModal from './components/ContextModal.jsx';
 import ProjectDialog from './components/ProjectDialog.jsx';
+import TitleBar from './components/TitleBar.jsx';
+import Splitter, { useStoredSize } from './components/Splitter.jsx';
 import Composer from './components/Composer.jsx';
-import Message from './components/Message.jsx';
+import Message, { QueuedMessage } from './components/Message.jsx';
+import { applyTheme } from './lib/theme.js';
 import PermissionModal from './components/PermissionModal.jsx';
 import { IconFolder, IconPlus, IconSparkle } from './components/Icons.jsx';
 import { handleCopyClick } from './lib/markdown.js';
+import { invalidateResource, invalidateResources, writeResource } from './lib/resourceCache.js';
 const api = window.supercha;
 function upsert(list, msg) {
   const i = list.findIndex(m => m.id === msg.id);
@@ -27,6 +31,12 @@ export default function App() {
   const [agents, setAgents] = useState([]);
   const [quota, setQuota] = useState({});
   const [policy, setPolicy] = useState({});
+  const [away, setAway] = useState(false); // scrolled up far enough to show the jump-to-bottom button
+  const [look, setLook] = useState({ theme: 'dark', accent: 'default' }); // color theme + main color
+  // Accounts per CLI: { claude: { accounts: [...], active } }, and the one picked for each CLI here.
+  const [accountsData, setAccountsData] = useState({});
+  const [accountSel, setAccountSel] = useState({});
+  const [busySend, setBusySend] = useState('queue'); // sending while the agent answers: 'queue' | 'interrupt'
   const [models, setModels] = useState({});
   const [threadId, setThreadId] = useState(null);
   const [projectId, setProjectId] = useState(null);
@@ -36,6 +46,18 @@ export default function App() {
   const [effort, setEffort] = useState('');
   const [settingsTab, setSettingsTab] = useState(null);
   const [contextProjectId, setContextProjectId] = useState(null);
+  // Drag-resizable layout (remembered per viewer). 4000 = "as wide as the window".
+  const [sideW, setSideW, resetSideW] = useStoredSize('sidebar', 268, 200, 520);
+  const [chatW, setChatW, resetChatW] = useStoredSize('chat', 800, 520, 4000);
+  const mainRef = useRef(null);
+  const chatWidthNow = () => Math.min(chatW, (mainRef.current?.clientWidth ?? 1200) - 48);
+  const [sidebarOpen, setSidebarOpen] = useState(() => { try { return localStorage.getItem('sidebarOpen') !== '0'; } catch { return true; } });
+  useEffect(() => { try { localStorage.setItem('sidebarOpen', sidebarOpen ? '1' : '0'); } catch { /* ignore */ } }, [sidebarOpen]);
+  useEffect(() => {
+    const key = (e) => { if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); setSidebarOpen((o) => !o); } };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, []);
   const [autonomy, setAutonomy] = useState('ask');
   const [team, setTeam] = useState({
     on: false,
@@ -75,6 +97,7 @@ export default function App() {
       setAgents(d.agents);
       setQuota(d.quota ?? {});
       setPolicy(d.policy ?? {});
+      setAccountsData(d.accounts ?? {});
       const ok = d.agents.filter(a => a.path && a.enabled !== false).map(a => a.name);
       const pref = d.prefs ?? {};
       const startAgent = ok.includes(pref.agent) ? pref.agent : ok[0] ?? 'claude';
@@ -82,6 +105,10 @@ export default function App() {
       setModel(ok.includes(pref.agent) ? pref.model ?? '' : '');
       setEffort(ok.includes(pref.agent) ? pref.effort ?? '' : '');
       if (pref.autonomy) setAutonomy(pref.autonomy);
+      if (pref.busySend) setBusySend(pref.busySend);
+      const savedLook = { theme: pref.theme ?? 'dark', accent: pref.accent ?? 'default' };
+      setLook(savedLook);
+      applyTheme(savedLook);
       const others = ok.filter(n => n !== 'claude');
       setTeam(t => ({
         ...t,
@@ -93,10 +120,11 @@ export default function App() {
       ok.forEach(n => loadModels(n));
       setReady(true);
     })().catch(e => setError(e.message));
-    const offs = [api.onMessage(({
+    const offs = [api.onCliTask(task => { writeResource('cli-task:' + task.agent, task); if (task.done) invalidateResource('cli-status:' + task.agent); }), api.onMessage(({
       threadId: tid,
       message
     }) => {
+      if (message.role === 'assistant' && ['done','failed','stopped'].includes(message.status)) invalidateResources('context:');
       if (tid === threadRef.current) setMessages(list => upsert(list, message));
     }), api.onThreads(setThreads), api.onQuota(({
       agent: a,
@@ -114,10 +142,11 @@ export default function App() {
   useEffect(() => {
     const el = scrollRef.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [messages]);
+  }, [messages, threads]);
   const onScroll = () => {
     const el = scrollRef.current;
     stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 300);
   };
   const selectThread = async id => {
     const t = await api.getThread(id);
@@ -131,6 +160,8 @@ export default function App() {
       setModel(t.model ?? '');
       setEffort(t.effort ?? '');
     }
+    // A chat keeps running on the account it started with (others can run at the same time).
+    if (t.accounts) setAccountSel(s => ({ ...s, ...t.accounts }));
     stick.current = true;
   };
   const newChat = pid => {
@@ -172,10 +203,11 @@ export default function App() {
     setEffort(e);
     api.setThreadAgent(threadId, agent, model, e);
   };
-  const reloadAgents = async () => {
+  const reloadAgents = async (changedAgent) => {
     const d = await api.init();
     setAgents(d.agents);
-    d.agents.filter(a => a.path && a.enabled !== false).forEach(a => loadModels(a.name, true));
+    setAccountsData(d.accounts ?? {});
+    d.agents.filter(a => a.name === changedAgent && a.path && a.enabled !== false).forEach(a => loadModels(a.name, true));
   };
   useEffect(() => {
     const names = agents.filter(a => a.path && a.enabled !== false).map(a => a.name);
@@ -209,6 +241,7 @@ export default function App() {
         agent,
         model,
         effort,
+        account: currentAccount,
         autonomy,
         mode: team.on ? 'team' : 'single',
         team: {
@@ -228,16 +261,36 @@ export default function App() {
   const project = projects.find(p => p.id === projectId);
   const summary = threads.find(t => t.id === threadId);
   const busy = !!summary?.running || messages.some(m => m.status === 'running');
-  const empty = messages.length === 0;
+  const agentAccounts = accountsData[agent]?.accounts ?? [];
+  const currentAccount = agentAccounts.some(a => a.id === accountSel[agent]) ? accountSel[agent] : accountsData[agent]?.active ?? 'default';
+  const quotaKey = (a, id) => !id || id === 'default' ? a : `${a}@${id}`;
+  const quotaView = { ...quota, [agent]: quota[quotaKey(agent, currentAccount)] };
+  const pickAccount = async id => {
+    setAccountSel(s => ({ ...s, [agent]: id }));
+    try { setAccountsData(await api.setActiveAccount(agent, id)); } catch (e) { setError(e.message); }
+  };
+  const queue = summary?.queue ?? [];
+  const empty = messages.length === 0 && !queue.length;
   if (!api) return <div className="pad">SuperCha cần chạy trong Electron (npm run dev).</div>;
-  if (!ready) return <div className="boot">{error ?? translateUi("\u0110ang kh\u1EDFi \u0111\u1ED9ng\u2026")}</div>;
-  const composer = <Composer disabled={!project || !available.length} busy={busy} onSend={send} onStop={() => api.stop(threadId)} autonomy={autonomy} setAutonomy={setAutonomy} team={team} setTeam={setTeam} available={available} autoFocusKey={threadId ?? `new-${projectId}`} agents={agents} models={models} agent={agent} model={model} effort={effort} onModel={changeModel} onEffort={changeEffort} quota={quota} onRefreshQuota={a => api.refreshQuota(a)} onOpenSettings={setSettingsTab} onModelsUpdate={(a, list) => setModels(m => ({ ...m, [a]: list }))} placeholder={!available.length ? (language === 'en' ? 'Enable a CLI in Settings to start' : 'Bật một CLI trong Cài đặt để bắt đầu') : project ? team.on ? translateUi("M\xF4 t\u1EA3 m\u1EE5c ti\xEAu, nh\xF3m agent s\u1EBD l\xEAn k\u1EBF ho\u1EA1ch, l\xE0m v\xE0 review\u2026") : `${language === 'en' ? 'Message' : 'Nhắn cho'} ${available.find(a => a.name === agent)?.label ?? agent}…` : translateUi("Th\xEAm th\u01B0 m\u1EE5c d\u1EF1 \xE1n \u0111\u1EC3 b\u1EAFt \u0111\u1EA7u")} />;
-  return <div className="app">
-      <Sidebar projects={projects} threads={threads} currentThreadId={threadId} currentProjectId={projectId} agents={agents} onOpenSettings={setSettingsTab} onNewChat={newChat} onSelectThread={selectThread} onAddProjects={addProjects} onRemoveProject={removeProject} onRevealProject={id => api.revealProject(id)} onProjectContext={setContextProjectId} onEditProject={(p) => setProjectDialog({ project: p })} onRenameThread={(id, t) => api.renameThread(id, t)} onDeleteThread={deleteThread} />
+  const titleBar = (title, subtitle) => <TitleBar sidebarOpen={sidebarOpen} onToggleSidebar={() => setSidebarOpen((o) => !o)} onNewChat={() => newChat(projectId)} title={title} subtitle={subtitle} />;
+  if (!ready) return <div className="shell">{titleBar()}<div className="boot">{error ?? translateUi("\u0110ang kh\u1EDFi \u0111\u1ED9ng\u2026")}</div></div>;
+  const composer = <Composer disabled={!project || !available.length} busy={busy} busySend={busySend} accounts={agentAccounts} account={currentAccount} onAccount={pickAccount} onSend={send} onStop={() => api.stop(threadId)} autonomy={autonomy} setAutonomy={setAutonomy} team={team} setTeam={setTeam} available={available} autoFocusKey={threadId ?? `new-${projectId}`} agents={agents} models={models} agent={agent} model={model} effort={effort} onModel={changeModel} onEffort={changeEffort} quota={quotaView} onRefreshQuota={a => api.refreshQuota(a, a === agent ? currentAccount : undefined)} onOpenSettings={setSettingsTab} onModelsUpdate={(a, list) => setModels(m => ({ ...m, [a]: list }))} placeholder={!available.length ? (language === 'en' ? 'Enable a CLI in Settings to start' : 'Bật một CLI trong Cài đặt để bắt đầu') : project ? team.on ? translateUi("M\xF4 t\u1EA3 m\u1EE5c ti\xEAu, nh\xF3m agent s\u1EBD l\xEAn k\u1EBF ho\u1EA1ch, l\xE0m v\xE0 review\u2026") : `${language === 'en' ? 'Message' : 'Nhắn cho'} ${available.find(a => a.name === agent)?.label ?? agent}…` : translateUi("Th\xEAm th\u01B0 m\u1EE5c d\u1EF1 \xE1n \u0111\u1EC3 b\u1EAFt \u0111\u1EA7u")} />;
+  return <div className="shell">
+    {titleBar(summary?.title, project && (project.folders?.length > 1 ? `${project.name} · ${project.folders.length} ${language === 'en' ? 'folders' : 'thư mục'}` : project.name))}
+    <div className="app" style={{ '--side-w': `${sideW}px`, '--chat-w': `${chatW}px` }}>
+      {sidebarOpen && <Sidebar projects={projects} threads={threads} currentThreadId={threadId} currentProjectId={projectId} agents={agents} onOpenSettings={setSettingsTab} onNewChat={newChat} onSelectThread={selectThread} onAddProjects={addProjects} onRemoveProject={removeProject} onRevealProject={id => api.revealProject(id)} onProjectContext={setContextProjectId} onEditProject={(p) => setProjectDialog({ project: p })} onRenameThread={(id, t) => api.renameThread(id, t)} onDeleteThread={deleteThread} />}
+      {sidebarOpen && <Splitter className="split-side" title={translateUi('Kéo để đổi độ rộng · nhấp đúp để về mặc định')}
+        onStart={() => sideW} onResize={(start, dx) => setSideW(start + dx)} onReset={resetSideW} />}
 
-      <main className="main">
+      <main className="main" ref={mainRef}>
+        {projects.length > 0 && !empty && <>
+          {/* both edges of the centred chat column; dragging one edge widens it symmetrically */}
+          <Splitter className="split-chat left" title={translateUi('Kéo để đổi độ rộng · nhấp đúp để về mặc định')}
+            onStart={chatWidthNow} onResize={(start, dx) => setChatW(start - 2 * dx >= (mainRef.current?.clientWidth ?? 0) - 48 ? 4000 : start - 2 * dx)} onReset={resetChatW} />
+          <Splitter className="split-chat right" title={translateUi('Kéo để đổi độ rộng · nhấp đúp để về mặc định')}
+            onStart={chatWidthNow} onResize={(start, dx) => setChatW(start + 2 * dx >= (mainRef.current?.clientWidth ?? 0) - 48 ? 4000 : start + 2 * dx)} onReset={resetChatW} />
+        </>}
         <header className="topbar">
-          <span className="top-title">{summary?.title ?? ''}</span>
           <span className="grow" />
           {project && <button className="chip-project ctx-chip" title={translateUi("Ng\u1EEF c\u1EA3nh d\u1EF1 \xE1n m\xE0 agent nh\u1EADn \u0111\u01B0\u1EE3c")} onClick={() => setContextProjectId(project.id)}>
               <IconSparkle size={14} /><T vi="Ngữ cảnh" en="Context" /></button>}
@@ -247,19 +300,33 @@ export default function App() {
         {error && <div className="banner" onClick={() => setError(null)}>{translateUi(error)}</div>}
 
         {projects.length === 0 ? <div className="welcome">
+            <img className="brand-hero" src="./brand/supercha-logo.png" alt="SuperCha" draggable="false" />
             <h1><T vi="Chào mừng tới SuperCha" en="Welcome to SuperCha" /></h1>
             <p><T vi="Một khung chat cho Claude Code, Antigravity và Codex. Thêm thư mục dự án để bắt đầu, mỗi dự án có nhiều cuộc trò chuyện riêng." en="One chat for Claude Code, Antigravity and Codex. Add a project folder to start, with separate chats for each project." /></p>
             <button className="btn primary big" onClick={addProjects}><IconPlus size={18} /><T vi="Thêm thư mục dự án" en="Add project folder" /></button>
           </div> : empty ? <div className="hero">
-            <h1>{project ? <><T vi="Hôm nay làm gì với" en="What shall we work on in" /><span className="accent">{translateUi(project.name)}</span>?</> : translateUi("Ch\u1ECDn m\u1ED9t d\u1EF1 \xE1n")}</h1>
+            <img className="brand-hero" src="./brand/supercha-logo.png" alt="SuperCha" draggable="false" />
+            <h1>{project ? <><T vi="Hôm nay làm gì với" en="What shall we work on in" />{' '}<span className="accent">{translateUi(project.name)}</span>?</> : translateUi("Ch\u1ECDn m\u1ED9t d\u1EF1 \xE1n")}</h1>
             {translateUi(composer)}
           </div> : <>
             <div className="scroll" ref={scrollRef} onScroll={onScroll} onClick={handleCopyClick}>
               <div className="thread-view">
-                {messages.map(m => <Message key={m.id} msg={m} models={models} language={language} onReject={async () => (await api.reject(threadId)).message} />)}
+                {messages.map(m => <Message key={m.id} msg={m} models={models} accounts={accountsData} language={language} onReject={async () => (await api.reject(threadId)).message} />)}
+                {queue.map(q => <QueuedMessage key={q.id} item={q} onRemove={() => api.unqueue(threadId, q.id).catch(e => setError(e.message))} />)}
               </div>
             </div>
-            <div className="dock">{translateUi(composer)}</div>
+            <div className="dock">
+              {away && <button className="to-bottom" title={language === 'en' ? 'Scroll to bottom' : 'Cuộn xuống cuối'} onClick={() => {
+              const el = scrollRef.current;
+              if (!el) return;
+              stick.current = true;
+              setAway(false);
+              el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+            }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12l7 7 7-7" /></svg>
+              </button>}
+              {translateUi(composer)}
+            </div>
           </>}
       </main>
 
@@ -270,8 +337,9 @@ export default function App() {
       selectThread(tid);
     }} />}
 
-      {settingsTab && <SettingsModal tab={settingsTab} setTab={setSettingsTab} onClose={() => setSettingsTab(null)} agents={agents} onAgentsChanged={reloadAgents} policy={policy} onPolicy={async p => setPolicy(await api.setPolicy(p))} quota={quota} onRefreshQuota={a => api.refreshQuota(a)} />}
+      {settingsTab && <SettingsModal tab={settingsTab} setTab={setSettingsTab} onClose={() => setSettingsTab(null)} agents={agents} onAgentsChanged={reloadAgents} policy={policy} onPolicy={async p => setPolicy(await api.setPolicy(p))} quota={quota} onRefreshQuota={(a, acc) => api.refreshQuota(a, acc)} accountsData={accountsData} onAccountsData={setAccountsData} busySend={busySend} onBusySend={async v => { setBusySend(v); await api.setPrefs({ busySend: v }); }} look={look} onLook={async change => { const next = { ...look, ...change }; setLook(next); applyTheme(next); await api.setPrefs(change); }} />}
 
       {permQueue[0] && <PermissionModal req={permQueue[0]} queued={permQueue.length - 1} onDecide={decide} />}
-    </div>;
+    </div>
+  </div>;
 }

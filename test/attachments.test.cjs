@@ -90,3 +90,45 @@ test('URL-style local paths from Codex are recognised, old messages are scanned 
   chat.getThread('t');
   assert.equal(saved, 1, 'scanned only once');
 });
+
+test('images Codex generated in a session are shown under the answer that made them', () => {
+  const home = tmp('codex-home-');
+  const prev = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  try {
+    const dir = path.join(home, 'generated_images', 'sess-1');
+    fs.mkdirSync(dir, { recursive: true });
+    const a = path.join(dir, 'exec-a.png'); fs.writeFileSync(a, 'x');
+    const b = path.join(dir, 'exec-b.png'); fs.writeFileSync(b, 'x');
+    const t0 = Date.now();
+    fs.utimesSync(a, new Date(t0 - 60000), new Date(t0 - 60000)); // made during the first answer
+    fs.utimesSync(b, new Date(t0), new Date(t0));                 // made during the second
+    const first = { id: '1', kind: 'run', agent: 'codex', status: 'done', ts: t0 - 70000, blocks: [] };
+    const second = { id: '2', kind: 'run', agent: 'codex', status: 'done', ts: t0 - 5000, blocks: [] };
+    const thread = { id: 't', projectId: 'p', sessions: { codex: 'sess-1' }, messages: [first, second] };
+    const chat = new ChatService({ store: { thread: () => thread, project: () => ({ path: home, folders: [home] }), save() {} }, bus: {}, orchestrator: {}, agents: {} });
+    chat.getThread('t');
+    assert.deepEqual(first.blocks.map((x) => x.src), [a]);
+    assert.deepEqual(second.blocks.map((x) => x.src), [b]);
+  } finally {
+    if (prev == null) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prev;
+  }
+});
+
+test('folders are attached by reference and granted to the agent', async () => {
+  const dir = tmp('att-folder-');
+  const a = new Attachments(dir);
+  const assets = path.join(dir, 'Assets'); fs.mkdirSync(assets);
+  const note = path.join(dir, 'note.txt'); fs.writeFileSync(note, 'hi');
+  const got = await a.fromPaths([assets, note, path.join(dir, 'missing')]);
+  assert.deepEqual(got.map((x) => x.kind), ['folder', 'file']);
+  assert.equal(got[0].path, path.resolve(assets), 'folder is not copied');
+  // Only folders approved in this session pass validation.
+  const other = path.join(dir, 'Other'); fs.mkdirSync(other);
+  assert.deepEqual(a.validate([...got, { path: other, kind: 'folder' }]).map((x) => x.kind), ['folder', 'file']);
+  const o = new Orchestrator({ runner: {}, permissions: {} });
+  const ctx = { cwd: dir, extraDirs: [] };
+  const prompt = o.applyAttachments(AGENTS.claude, ctx, 'look', [got[0]]);
+  assert.ok(ctx.extraDirs.includes(path.resolve(assets)), 'the folder itself is granted');
+  assert.match(prompt, /\[folder\] Assets: /);
+});

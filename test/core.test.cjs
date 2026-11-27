@@ -154,7 +154,7 @@ test('context goes in the system prompt for claude/acp, prepended for others', a
   const c2 = { cwd: dir };
   assert.strictEqual(await o.applyContext('antigravity', AGENTS.antigravity, c2, 'task', 'CTX'), 'task');
   assert.strictEqual(c2.systemAppend, 'CTX');
-  assert.match(await o.applyContext('codex', AGENTS.codex, { cwd: dir }, 'task', 'CTX'), /^CTX[\s\S]*task$/);
-  assert.strictEqual(await o.applyContext('codex', AGENTS.codex, { cwd: dir, sessionId: 's' }, 'task', 'CTX'), 'task');
+  assert.match(await o.applyContext('codex', AGENTS.codex, { cwd: dir }, 'task', 'CTX'), /CTX[\s\S]*task$/);
+  assert.match(await o.applyContext('codex', AGENTS.codex, { cwd: dir, sessionId: 's' }, 'task', 'CTX'), /CTX[\s\S]*task$/);
   fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -175,5 +175,22 @@
   "Bỏ file này": "Remove this file",
   "ảnh": "image",
   "Xem các file đính kèm.": "See the attached files.",
-  "Đã tắt trong app": "Disabled in app"
+  "Đã tắt trong app": "Disabled in app",
+  "Hiện trong File Explorer": "Show in File Explorer",
+  "Mở ảnh": "Open image",
+  "Không đọc được ảnh": "Image unavailable",
+  "Đính kèm thư mục": "Attach folder",
+  "Ẩn thanh bên": "Hide sidebar",
+  "Hiện thanh bên": "Show sidebar",
+  "Kéo để đổi độ rộng · nhấp đúp để về mặc định": "Drag to resize · double-click to reset",
+  "Kéo để đổi chiều cao · nhấp đúp để về mặc định": "Drag to change height · double-click to reset",
+  "Kéo để đổi chiều cao": "Drag to change height",
+  "Gửi ngay, dừng câu trả lời hiện tại (Enter)": "Send now, stop the current answer (Enter)",
+  "Thêm vào hàng đợi (Enter)": "Add to queue (Enter)",
+  "Bỏ khỏi hàng đợi": "Remove from queue",
+  "Trò chuyện": "Chat",
+  "Đóng": "Close",
+  "Thu nhỏ": "Minimize",
+  "Phóng to": "Zoom",
+  "Thu về": "Restore"
 }
