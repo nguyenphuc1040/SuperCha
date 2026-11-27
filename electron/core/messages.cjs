@@ -1,0 +1,123 @@
+// Folds the unified agent event stream into compact, persistable chat messages.
+const MAX_OUT = 4000;
+
+function summarize(input) {
+  if (input == null) return '';
+  if (typeof input === 'string') return input;
+  const v = input.command ?? input.CommandLine ?? input.file_path ?? input.path ?? input.Path ?? input.AbsolutePath
+    ?? input.pattern ?? input.url ?? input.Url ?? input.query ?? input.Query ?? input.description ?? input.title;
+  if (v != null) return String(v);
+  const s = JSON.stringify(input);
+  return s.length > 300 ? s.slice(0, 300) + '…' : s;
+}
+
+function newRunMessage({ id, agent, model, runId, label }) {
+  return { id, role: 'assistant', kind: 'run', agent, model, runId, label, status: 'running', blocks: [], ts: Date.now() };
+}
+
+/** Mutates msg with one unified event. Returns true if something visible changed. */
+function applyEvent(msg, ev) {
+  const b = msg.blocks;
+  const last = b[b.length - 1];
+  if (ev.boundary) {
+    // Start of a new text/thinking block: open a fresh paragraph if the last one has content.
+    const type = ev.kind === 'text' ? 'text' : 'thought';
+    if (last?.type === type && last.text) b.push({ type, text: '' });
+    return false;
+  }
+  switch (ev.kind) {
+    case 'image':
+      if (ev.src) b.push({ type: 'image', src: ev.src });
+      return !!ev.src;
+    case 'text':
+      if (!ev.text) return false;
+      if (ev.delta && last?.type === 'text') last.text += ev.text;
+      else if (!ev.delta && last?.type === 'text' && last.text === ev.text) return false;
+      else b.push({ type: 'text', text: ev.text });
+      return true;
+    case 'thought':
+      if (!ev.text) return false;
+      if (ev.delta && last?.type === 'thought') last.text += ev.text;
+      else b.push({ type: 'thought', text: ev.text });
+      return true;
+    case 'tool_call': {
+      const existing = ev.id && b.find((x) => x.type === 'tool' && x.id === ev.id);
+      if (existing) return false;
+      b.push({ type: 'tool', id: ev.id, tool: ev.tool, input: summarize(ev.input), status: 'running' });
+      return true;
+    }
+    case 'tool_result': {
+      const t = b.find((x) => x.type === 'tool' && x.id === ev.id);
+      if (!t) return false;
+      t.status = ev.isError ? 'error' : 'ok';
+      for (const m of String(ev.output ?? '').matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)) {
+        if (!b.some(x => x.type === 'image' && x.src === m[1])) b.push({ type: 'image', src: m[1] });
+      }
+      const out = String(ev.output ?? '');
+      t.output = out.length > MAX_OUT ? out.slice(0, MAX_OUT) + '\n…' : out;
+      return true;
+    }
+    case 'error':
+      b.push({ type: 'error', text: ev.text });
+      return true;
+    case 'result':
+      if (ev.costUsd != null) msg.costUsd = ev.costUsd;
+      if (ev.durationMs != null) msg.durationMs = ev.durationMs;
+      // Claude repeats the final answer in result.text; only use it if nothing streamed.
+      if (ev.text && !b.some((x) => x.type === 'text')) b.push({ type: 'text', text: ev.text });
+      return true;
+    case 'session':
+      if (ev.model) msg.resolvedModel = ev.model;
+      return false;
+    case 'status':
+      if (ev.status === 'running') return false;
+      if (msg.status !== 'stopped') msg.status = ev.status; // user pressed Stop: keep that label
+      for (const x of b) if (x.type === 'tool' && x.status === 'running') x.status = ev.status === 'done' ? 'ok' : 'error';
+      return true;
+    default:
+      return false;
+  }
+}
+
+const IMAGE_EXT = '(?:png|jpe?g|gif|webp)';
+/**
+ * Image file paths mentioned in an agent's answer, so they can be shown in the chat:
+ * `path/in/backticks.png`, [links](to/file.png), bare C:\abs\or/relative/paths.png.
+ * Markdown images ![..](..) are skipped (they already render). Returns raw strings; the caller
+ * resolves them against the project folders and keeps the ones that exist.
+ */
+function findImagePaths(text) {
+  const out = new Set();
+  const src = String(text ?? '').replace(/!\[[^\]]*\]\([^)]*\)/g, ' ');
+  const patterns = [
+    new RegExp('`([^`\\n]+?\\.' + IMAGE_EXT + ')`', 'gi'),
+    new RegExp('\\]\\(([^)\\s]+?\\.' + IMAGE_EXT + ')\\)', 'gi'),
+    new RegExp('(?:^|[\\s("\'])((?:[A-Za-z]:[\\\\/]|\\.{0,2}[\\\\/])?[\\w.\\-\\\\/]+\\.' + IMAGE_EXT + ')(?=$|[\\s)"\',.:;])', 'gim'),
+  ];
+  for (const re of patterns) {
+    for (const m of src.matchAll(re)) {
+      // URL-style local paths: file:///C:/x.png, /C:/x.png (Codex writes links this way), %20 for spaces.
+      let p = m[1].replace(/^file:\/\/\/?/i, '').replace(/^\/([A-Za-z]:[\\/])/, '$1');
+      try { p = decodeURI(p); } catch { /* keep as is */ }
+      out.add(p);
+    }
+  }
+  return [...out].filter((p) => !/^https?:/i.test(p)).slice(0, 12);
+}
+
+/** Plain-text transcript of recent messages, for handing context to an agent joining mid-thread. */
+function transcript(messages, maxChars = 6000) {
+  const lines = [];
+  for (const m of messages) {
+    if (m.role === 'user') lines.push(`USER: ${m.text}${m.attachments?.length ? ` [attached: ${m.attachments.map((a) => a.name).join(', ')}]` : ''}`);
+    else if (m.kind === 'run') {
+      const text = m.blocks.filter((x) => x.type === 'text').map((x) => x.text).join('\n').trim();
+      if (text) lines.push(`${m.agent.toUpperCase()}: ${text}`);
+    }
+  }
+  let out = lines.join('\n\n');
+  if (out.length > maxChars) out = '…' + out.slice(-maxChars);
+  return out;
+}
+
+module.exports = { applyEvent, newRunMessage, transcript, summarize, findImagePaths };
