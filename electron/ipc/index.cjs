@@ -1,6 +1,6 @@
 // Every channel the window can call, grouped by area. Handlers stay thin:
 // the logic lives in the services. Each returns { ok, data } or { ok:false, error }.
-const { ipcMain, dialog, shell } = require('electron');
+const { app, ipcMain, dialog, shell } = require('electron');
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -16,10 +16,41 @@ const localPath = (p) => {
 
 const IMAGE_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
 
-function registerIpc({ getWindow, store, permissions, chat, agents, context, extensions, attachments, accounts }) {
-  const handle = (ch, fn) => ipcMain.handle(ch, async (_e, ...args) => {
-    try { return { ok: true, data: await fn(...args) }; } catch (err) { return { ok: false, error: err.message }; }
+/** Registers every channel; returns { channel: fn } so the phone remote can call the same handlers. */
+function registerIpc({ getWindow, store, permissions, chat, agents, context, extensions, attachments, accounts, bus, remote }) {
+  const handlers = {};
+  const handle = (ch, fn) => {
+    handlers[ch] = fn;
+    ipcMain.handle(ch, async (_e, ...args) => {
+      try { return { ok: true, data: await fn(...args) }; } catch (err) { return { ok: false, error: err.message }; }
+    });
+  };
+
+  // ---------------------------------------------------------------- phone remote control
+  const remoteInfo = async () => {
+    const info = await remote().info();
+    info.autostartAvailable = app.isPackaged; // dev builds would register electron.exe, not SuperCha
+    const QR = require('qrcode');
+    for (const u of info.urls) {
+      u.qr = await QR.toDataURL(u.pairUrl, { margin: 1, width: 240 });
+      // For the Android app (android/): the camera offers "open with SuperCha" for this link.
+      u.appLink = `supercha://pair?url=${encodeURIComponent(u.pairUrl)}`;
+      u.appQr = await QR.toDataURL(u.appLink, { margin: 1, width: 240 });
+    }
+    return info;
+  };
+  handle('remote:get', remoteInfo);
+  handle('remote:set', async (opts = {}) => {
+    if (opts.autostart != null) {
+      if (!app.isPackaged) throw new Error('Chỉ bật được trong bản đã build (file .exe)');
+      // Portable build: register the .exe the user launched, not the copy unpacked into %TEMP%.
+      const exe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+      app.setLoginItemSettings({ openAtLogin: !!opts.autostart, path: exe, args: ['--hidden'] });
+    }
+    await remote().set(opts);
+    return remoteInfo();
   });
+  handle('remote:rotate', async () => { await remote().rotate(); return remoteInfo(); });
 
   // ---------------------------------------------------------------- app
   handle('app:init', async () => ({
@@ -91,7 +122,7 @@ function registerIpc({ getWindow, store, permissions, chat, agents, context, ext
     if (prefs.language != null && !['en', 'vi'].includes(prefs.language)) throw new Error('Invalid language');
     if (prefs.language) store.data.prefs.language = prefs.language;
     if (prefs.theme != null) {
-      if (!['system', 'dark', 'light', 'midnight', 'oled', 'mocha', 'forest'].includes(prefs.theme)) throw new Error('Invalid theme');
+      if (!['system', 'dark', 'light', 'midnight', 'oled', 'mocha', 'forest', 'terminal'].includes(prefs.theme)) throw new Error('Invalid theme');
       store.data.prefs.theme = prefs.theme;
     }
     if (prefs.accent != null) {
@@ -101,6 +132,24 @@ function registerIpc({ getWindow, store, permissions, chat, agents, context, ext
     if (prefs.busySend != null) {
       if (!['queue', 'interrupt'].includes(prefs.busySend)) throw new Error('Invalid busySend');
       store.data.prefs.busySend = prefs.busySend;
+    }
+    if (prefs.fx != null) {
+      if (!['full', 'subtle', 'off'].includes(prefs.fx)) throw new Error('Invalid fx');
+      store.data.prefs.fx = prefs.fx;
+    }
+    // User-made terminal colors: [{ id: 'c-…', name, bg, text, accent }], at most 12.
+    if (prefs.termCustom != null) {
+      const hexOk = (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+      if (!Array.isArray(prefs.termCustom) || prefs.termCustom.length > 12) throw new Error('Invalid custom terminal colors');
+      store.data.prefs.termCustom = prefs.termCustom.map((c) => {
+        if (!c || !/^c-[a-z0-9]{4,16}$/.test(c.id) || !hexOk(c.bg) || !hexOk(c.text) || !hexOk(c.accent)) throw new Error('Invalid custom terminal colors');
+        return { id: c.id, name: String(c.name ?? '').slice(0, 24), bg: c.bg, text: c.text, accent: c.accent };
+      });
+    }
+    if (prefs.term != null) {
+      const customIds = (store.data.prefs.termCustom ?? []).map((c) => c.id);
+      if (!['green', 'amber', 'cyan', 'mono', 'synth', 'red', ...customIds].includes(prefs.term)) throw new Error('Invalid terminal colors');
+      store.data.prefs.term = prefs.term;
     }
     store.save();
     return store.data.prefs;
@@ -184,13 +233,18 @@ function registerIpc({ getWindow, store, permissions, chat, agents, context, ext
   handle('context:deep', (projectId, opts) => context.deep(projectId, opts));
 
   // ---------------------------------------------------------------- permissions
-  handle('permission:decide', ({ id, decision }) => permissions.decide(id, decision));
+  handle('permission:decide', ({ id, decision }) => {
+    const r = permissions.decide(id, decision);
+    bus?.send('permission:cancelled', { id }); // answered here: close the prompt on the other screen (PC or phone)
+    return r;
+  });
   handle('policy:set', (policy) => {
     Object.assign(permissions.policy, policy);
     store.data.prefs = { ...store.data.prefs, policy: permissions.policy };
     store.save();
     return permissions.policy;
   });
+  return handlers;
 }
 
 module.exports = { registerIpc };

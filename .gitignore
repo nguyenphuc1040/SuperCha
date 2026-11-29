@@ -49,3 +49,7 @@ Desktop.ini
 /.idea/
 /.vscode/*.local.json
 *.code-workspace
+
+# Android shell build output and signing key (keep the key safe: updates must be signed with it)
+android/build/
+android/keystore/

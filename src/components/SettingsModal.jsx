@@ -7,18 +7,141 @@ import { timeAgo } from '../lib/agents.js';
 import ExtensionsSettings from './ExtensionsSettings.jsx';
 import { ResizeBox } from './Splitter.jsx';
 import { useLanguage } from '../lib/i18n.jsx';
-import { THEMES, ACCENTS } from '../lib/theme.js';
+import { THEMES, ACCENTS, FX_LEVELS, TERMINAL_PALETTES, customPalette, isCustomPalette } from '../lib/theme.js';
+import { ZOOM_STEPS, getZoom, applyZoom } from '../lib/remoteApi.js';
 import Popover from './Popover.jsx';
 import { accountName } from './AccountMenu.jsx';
 
 const IconPalette = () => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.7 1.8-1.7H17a4 4 0 0 0 4-4c0-4.5-4-8.2-9-8.2z" /><circle cx="7.5" cy="11" r="1" /><circle cx="10" cy="7" r="1" /><circle cx="14.5" cy="7" r="1" /></svg>;
 
+const IconPhone = () => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5" /><path d="M11 18.5h2" /></svg>;
+
+/** Phone remote control: turn the LAN server on, show the pairing QR code, sign phones out. */
+function RemoteSettings({ en }) {
+  const api = window.supercha;
+  const [info, setInfo] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const [pick, setPick] = useState(0); // which network address the QR code uses
+  const [forApp, setForApp] = useState(false); // QR for the Android app instead of the browser
+  const [port, setPort] = useState('');
+  useEffect(() => {
+    api.remoteGet().then((i) => { setInfo(i); setPort(String(i.port)); }).catch((e) => setErr(e.message));
+    return api.onRemoteChanged?.(() => api.remoteGet().then(setInfo).catch(() => {}));
+  }, []);
+  const run = async (fn) => { setBusy(true); setErr(null); try { const i = await fn(); setInfo(i); setPort(String(i.port)); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
+  if (!info) return <><h2><T vi="Điều khiển từ xa" en="Phone remote" /></h2>{err ? <div className="banner">{err}</div> : <p className="muted">…</p>}</>;
+  const url = info.urls[Math.min(pick, info.urls.length - 1)];
+  return <>
+    <h2><T vi="Điều khiển từ xa bằng điện thoại" en="Control from your phone" /></h2>
+    <p className="muted"><T vi="Điện thoại mở SuperCha trong trình duyệt và điều khiển app đang chạy trên máy này: xem chat, gửi lệnh cho agent, dừng, duyệt quyền. Agent vẫn chạy trên máy tính. Điện thoại và máy tính cần cùng mạng Wi-Fi (hoặc cùng mạng Tailscale / VPN nếu ở xa)." en="Your phone opens SuperCha in its browser and controls the app running on this PC: read chats, message agents, stop them, answer permission prompts. Agents still run on this PC. Phone and PC must be on the same Wi-Fi (or the same Tailscale / VPN when away)." /></p>
+    <label className="remote-toggle">
+      <input type="checkbox" checked={info.enabled} disabled={busy} onChange={(e) => run(() => api.remoteSet({ enabled: e.target.checked }))} />
+      <span><T vi="Cho phép điện thoại kết nối" en="Allow phones to connect" /></span>
+      {info.running && <span className="remote-live">● <T vi="Đang chạy" en="Running" />{info.clients > 0 && ` · ${info.clients} ${en ? 'connected' : 'đang kết nối'}`}</span>}
+    </label>
+    {(err || info.error) && <div className="banner">{err || info.error}</div>}
+    {info.running && (info.urls.length ? <div className="remote-pair-box">
+      <div className="remote-qr-col">
+        <div className="remote-seg">
+          <button className={!forApp ? 'on' : ''} onClick={() => setForApp(false)}><T vi="Trình duyệt" en="Browser" /></button>
+          <button className={forApp ? 'on' : ''} onClick={() => setForApp(true)}><T vi="App Android" en="Android app" /></button>
+        </div>
+        <img className="remote-qr" src={forApp ? url.appQr : url.qr} alt="QR" />
+      </div>
+      <div className="remote-steps">
+        {forApp ? <ol>
+          <li><T vi="Cài file SuperCha-Remote.apk lên điện thoại (thư mục release của dự án)." en="Install SuperCha-Remote.apk on the phone (the project's release folder)." /></li>
+          <li><T vi="Mở camera, quét mã này, chọn mở bằng SuperCha." en="Open the camera, scan this code, choose to open with SuperCha." /></li>
+          <li><T vi="Hoặc mở app và dán link bên dưới." en="Or open the app and paste the link below." /></li>
+        </ol> : <ol>
+          <li><T vi="Mở camera điện thoại, quét mã QR này." en="Open the phone camera and scan this QR code." /></li>
+          <li><T vi="Trình duyệt mở SuperCha, đã ghép nối sẵn." en="SuperCha opens in the browser, already paired." /></li>
+          <li><T vi="Chọn “Thêm vào màn hình chính” để dùng như app." en="Choose “Add to Home Screen” to use it like an app." /></li>
+        </ol>}
+        {info.urls.length > 1 && <select className="remote-addr" value={pick} onChange={(e) => setPick(Number(e.target.value))}>
+          {info.urls.map((u, i) => <option key={u.address} value={i}>{u.address} · {u.name}</option>)}
+        </select>}
+        <code className="remote-url">{forApp ? url.pairUrl : url.url}</code>
+        {url.kind === 'tailscale'
+          ? <p className="remote-note ok"><T vi="Địa chỉ Tailscale cố định: dùng được ở mọi mạng (4G, Wi-Fi khác) và không đổi khi IP máy tính đổi. Điện thoại cũng cần cài Tailscale, đăng nhập cùng tài khoản." en="Fixed Tailscale address: works on any network (4G, other Wi-Fi) and never changes when the PC's IP does. The phone needs Tailscale too, signed in to the same account." /></p>
+          : <p className="remote-note warn"><T vi="Địa chỉ Wi-Fi: chỉ dùng được khi cùng mạng, và đổi khi router cấp IP mới cho máy tính (khi đó phải quét lại mã)." en="Wi-Fi address: works only on the same network, and changes when the router gives the PC a new IP (then scan again)." /></p>}
+        <p className="muted small"><T vi="Mã QR chứa khóa ghép nối: chỉ cho người bạn tin quét. Lần đầu bật, Windows có thể hỏi quyền tường lửa: chọn cho phép mạng Riêng tư (Private)." en="The QR code holds the pairing key: only let people you trust scan it. The first time, Windows may ask about the firewall: allow Private networks." /></p>
+      </div>
+    </div> : <div className="banner"><T vi="Không tìm thấy mạng LAN nào trên máy này." en="No local network found on this PC." /></div>)}
+    {info.tailscale?.running ? null : <div className="remote-ts">
+      <b><T vi="Kết nối ở mọi nơi, không cần chung mạng" en="Connect from anywhere, no shared network needed" /></b>
+      <p className="muted small">{info.tailscale
+        ? <T vi="Tailscale đã cài nhưng chưa bật hoặc chưa đăng nhập. Mở Tailscale trên máy tính và đăng nhập, mã QR Tailscale sẽ hiện ở trên." en="Tailscale is installed but not connected. Open it on this PC and sign in; its QR code then appears above." />
+        : <T vi="Cài Tailscale (miễn phí) trên máy tính và điện thoại, đăng nhập cùng một tài khoản. Máy tính sẽ có địa chỉ cố định dạng ten-may.ts.net, điện thoại vào được từ 4G hay Wi-Fi bất kỳ, kết nối được mã hóa, và không bao giờ đổi địa chỉ khi IP đổi." en="Install Tailscale (free) on the PC and the phone and sign in with the same account. The PC gets a fixed name like my-pc.ts.net that the phone reaches over 4G or any Wi-Fi, encrypted, and it never changes when the IP does." />}</p>
+      {!info.tailscale && <button className="btn ghost sm" onClick={() => api.openExternal('https://tailscale.com/download')}><T vi="Tải Tailscale" en="Get Tailscale" /></button>}
+    </div>}
+    <h3 className="set-h3"><T vi="Khi khởi động lại máy" en="After a restart" /></h3>
+    <label className="remote-toggle">
+      <input type="checkbox" checked={!!info.autostart} disabled={busy || !info.autostartAvailable} onChange={(e) => run(() => api.remoteSet({ autostart: e.target.checked }))} />
+      <span><T vi="Mở SuperCha (thu nhỏ) khi Windows khởi động" en="Open SuperCha (minimized) when Windows starts" /></span>
+    </label>
+    <p className="muted small">{info.autostartAvailable
+      ? <T vi="Mã ghép nối và cổng được giữ nguyên sau khi tắt máy, nên điện thoại tự kết nối lại ngay khi SuperCha chạy. Máy tính cần bật và không ở chế độ ngủ." en="The pairing key and port survive a restart, so the phone reconnects as soon as SuperCha runs. The PC must be on and not asleep." />
+      : <T vi="Tùy chọn này chỉ dùng được trong bản .exe đã build." en="Available in the built .exe only." />}</p>
+    <h3 className="set-h3"><T vi="Bảo mật" en="Security" /></h3>
+    <div className="remote-row">
+      <button className="btn ghost sm" disabled={busy} onClick={() => run(() => api.remoteRotate())}><T vi="Đổi mã ghép nối (đăng xuất mọi điện thoại)" en="New pairing code (signs every phone out)" /></button>
+    </div>
+    <div className="remote-row">
+      <span><T vi="Cổng" en="Port" /></span>
+      <input className="remote-port" value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, '').slice(0, 5))} />
+      <button className="btn ghost sm" disabled={busy || port === String(info.port)} onClick={() => run(() => api.remoteSet({ port: Number(port) }))}><T vi="Lưu" en="Save" /></button>
+    </div>
+    <p className="muted small"><T vi="Kết nối trong mạng LAN dùng HTTP thường (không mã hóa). Khi ở ngoài, nên dùng Tailscale thay vì mở cổng ra Internet." en="LAN traffic is plain HTTP (not encrypted). When away, use Tailscale instead of opening the port to the Internet." /></p>
+  </>;
+}
+
+/** Phone remote only: how large the whole app is drawn on this phone. */
+function PhoneZoom() {
+  const [z, setZ] = useState(getZoom);
+  const pick = (v) => { setZ(v); applyZoom(v); };
+  return <>
+    <h3 className="set-h3"><T vi="Thu phóng trên điện thoại" en="Zoom on this phone" /></h3>
+    <div className="zoom-row">
+      <button className="zoom-btn" disabled={z === ZOOM_STEPS[0]} onClick={() => pick(ZOOM_STEPS[ZOOM_STEPS.indexOf(z) - 1])} aria-label="Zoom out">A−</button>
+      <div className="zoom-steps">{ZOOM_STEPS.map((v) => <button key={v} className={`zoom-step ${v === z ? 'on' : ''}`} onClick={() => pick(v)}>{v}%</button>)}</div>
+      <button className="zoom-btn" disabled={z === ZOOM_STEPS[ZOOM_STEPS.length - 1]} onClick={() => pick(ZOOM_STEPS[ZOOM_STEPS.indexOf(z) + 1])} aria-label="Zoom in">A+</button>
+    </div>
+  </>;
+}
+
+const MAX_CUSTOM = 12;
+/** A tiny terminal screen in a palette's colors. */
+const TermPreview = ({ p, big }) => <span className={`term-prev ${big ? 'big' : ''}`} style={{ background: p.vars.bg, color: p.vars.text }}>
+  <span><b style={{ color: p.accent }}>❯</b> npm run dev</span>
+  <span style={{ color: p.vars.muted }}>ready on :5173</span>
+  <span><b style={{ color: p.accent }}>$</b><i className="cur" style={{ background: p.accent }} /></span>
+</span>;
+
 /** Theme cards (with a small preview) and main-color swatches. */
 function AppearanceSettings({ look, onLook, en }) {
   const options = [['system', en ? 'System' : 'Theo hệ thống', null], ...Object.entries(THEMES).map(([id, t]) => [id, en ? t.en : t.vi, t])];
+  // Terminal colors the user made and saved, to pick again with one click.
+  const customs = (look.termCustom ?? []).filter(isCustomPalette);
+  const [draft, setDraft] = useState(null); // { id?, name, bg, text, accent } while creating / editing
+  const current = TERMINAL_PALETTES.find((p) => p.id === look.term) ?? customs.map(customPalette).find((p) => p.id === look.term) ?? TERMINAL_PALETTES[0];
+  const newDraft = () => ({ name: '', bg: current.vars.bg, text: current.vars.text, accent: current.accent });
+  const saveDraft = () => {
+    const id = draft.id ?? 'c-' + Math.random().toString(36).slice(2, 10);
+    const item = { id, name: draft.name.trim().slice(0, 24) || (en ? `Custom ${customs.length + 1}` : `Màu ${customs.length + 1}`), bg: draft.bg, text: draft.text, accent: draft.accent };
+    const list = customs.some((c) => c.id === id) ? customs.map((c) => (c.id === id ? item : c)) : [...customs, item].slice(-MAX_CUSTOM);
+    onLook({ termCustom: list, term: id });
+    setDraft(null);
+  };
+  const removeCustom = (id) => onLook({ termCustom: customs.filter((c) => c.id !== id), ...(look.term === id ? { term: 'green' } : {}) });
   const custom = /^#[0-9a-f]{6}$/i.test(look.accent) && !ACCENTS.some((a) => a.id === look.accent);
   return <>
     <h2><T vi="Giao diện" en="Appearance" /></h2>
+    {window.supercha?.remote && <PhoneZoom />}
+    {window.SuperChaAndroid && <div className="remote-row">
+      <button className="btn ghost sm" onClick={() => window.SuperChaAndroid.changeComputer()}><T vi="Đổi máy tính / ghép nối lại" en="Switch computer / pair again" /></button>
+    </div>}
     <h3 className="set-h3"><T vi="Chủ đề màu" en="Theme" /></h3>
     <div className="theme-grid">
       {options.map(([id, label, t]) => {
@@ -35,6 +158,38 @@ function AppearanceSettings({ look, onLook, en }) {
         </button>;
       })}
     </div>
+    {look.theme === 'terminal' && <>
+      <h3 className="set-h3"><T vi="Màu terminal" en="Terminal colors" /></h3>
+      <p className="muted"><T vi="Màu chữ và nền của theme Terminal. Màu chủ đạo bên dưới vẫn đổi các điểm nhấn; để “Mặc định” thì điểm nhấn đi theo màu terminal." en="Text and background colors of the Terminal theme. The main color below still sets highlights; on “Default” they follow the terminal colors." /></p>
+      <div className="term-grid">
+        {[...TERMINAL_PALETTES, ...customs.map(customPalette)].map((p) => <div key={p.id} className={`term-card ${(look.term ?? 'green') === p.id ? 'on' : ''}`} role="button" tabIndex={0}
+          onClick={() => onLook({ term: p.id })} onKeyDown={(e) => { if (e.key === 'Enter') onLook({ term: p.id }); }}>
+          <TermPreview p={p} />
+          <span className="term-name">{en ? p.en : p.vi}{p.custom && <span className="term-actions">
+            <button className="term-act" title={en ? 'Edit' : 'Sửa'} onClick={(e) => { e.stopPropagation(); setDraft({ ...customs.find((c) => c.id === p.id) }); }}>✎</button>
+            <button className="term-act danger" title={en ? 'Remove' : 'Xóa'} onClick={(e) => { e.stopPropagation(); removeCustom(p.id); }}>✕</button>
+          </span>}</span>
+        </div>)}
+        {!draft && customs.length < MAX_CUSTOM && <button className="term-card term-add" onClick={() => setDraft(newDraft())}>
+          <span className="term-add-ic">+</span><span><T vi="Thêm màu" en="Add colors" /></span>
+        </button>}
+      </div>
+      {draft && <div className="term-editor">
+        <TermPreview p={customPalette({ ...draft, id: draft.id ?? 'c-preview' })} big />
+        <div className="term-fields">
+          <label className="term-field term-field-name"><span><T vi="Tên" en="Name" /></span>
+            <input value={draft.name} maxLength={24} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder={en ? 'My colors' : 'Màu của tôi'} autoFocus /></label>
+          {[['bg', 'Nền', 'Background'], ['text', 'Chữ', 'Text'], ['accent', 'Điểm nhấn', 'Highlight']].map(([k, vi, enL]) => <label key={k} className="term-field">
+            <span>{en ? enL : vi}</span>
+            <span className="term-color"><input type="color" value={draft[k]} onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} /><code>{draft[k]}</code></span>
+          </label>)}
+          <div className="term-editor-actions">
+            <button className="btn ghost sm" onClick={() => setDraft(null)}><T vi="Hủy" en="Cancel" /></button>
+            <button className="btn primary sm" onClick={saveDraft}><T vi="Lưu và dùng" en="Save and use" /></button>
+          </div>
+        </div>
+      </div>}
+    </>}
     <h3 className="set-h3"><T vi="Màu chủ đạo" en="Main color" /></h3>
     <p className="muted"><T vi="Dùng cho nút gửi, công tắc, liên kết và các điểm nhấn." en="Used for the send button, switches, links and highlights." /></p>
     <div className="accent-row">
@@ -45,6 +200,14 @@ function AppearanceSettings({ look, onLook, en }) {
         {!custom && '+'}
       </label>
     </div>
+
+    <h3 className="set-h3"><T vi="Hiệu ứng giao diện" en="UI effects" /></h3>
+    <div className="fx-row">
+      {FX_LEVELS.map((f) => <button key={f.id} className={`fx-opt fx-opt-${f.id} ${(look.fx ?? 'full') === f.id ? 'on' : ''}`} onClick={() => onLook({ fx: f.id })}>
+        <span className="fx-opt-prev" aria-hidden="true"><i /></span>{en ? f.en : f.vi}
+      </button>)}
+    </div>
+    <p className="muted small fx-note"><T vi="Viền cầu vồng quanh ô nhập và sóng hạt khi agent làm việc, tin nhắn và menu hiện ra mượt, nút bấm có phản hồi. Hệ điều hành bật “giảm chuyển động” thì hiệu ứng tự tắt." en="A rainbow ring around the composer and a particle wave while an agent works, smooth messages and menus, responsive buttons. They turn off automatically when the OS asks for reduced motion." /></p>
   </>;
 }
 import { peekResource, readResource, writeResource, invalidateResource } from '../lib/resourceCache.js';
@@ -284,7 +447,7 @@ export default function SettingsModal({
   busySend = 'queue',
   accountsData,
   onAccountsData,
-  look = { theme: 'dark', accent: 'default' },
+  look = { theme: 'dark', accent: 'default', fx: 'full', term: 'green' },
   onLook,
   onBusySend
 }) {
@@ -324,7 +487,7 @@ export default function SettingsModal({
     language
   } = useLanguage();
   const en = language === 'en';
-  const NAV = [['general', en ? 'Language' : translateUi("Ng\xF4n ng\u1EEF"), <IconTool size={16} />], ['appearance', en ? 'Appearance' : 'Giao diện', <IconPalette />], ['chat', en ? 'Chat' : 'Trò chuyện', <IconChat />], ['extensions', 'Plugins & Skills', <IconTool size={16} />], ['computer', 'Computer use', <IconTool size={16} />], ['cli', translateUi("K\u1EBFt n\u1ED1i CLI"), <IconTool size={16} />], ['permissions', translateUi("Quy\u1EC1n"), <IconShield size={16} />], ['usage', translateUi("H\u1EA1n m\u1EE9c"), <IconGauge size={16} />]];
+  const NAV = [['general', en ? 'Language' : translateUi("Ng\xF4n ng\u1EEF"), <IconTool size={16} />], ['appearance', en ? 'Appearance' : 'Giao diện', <IconPalette />], ['chat', en ? 'Chat' : 'Trò chuyện', <IconChat />], ['extensions', 'Plugins & Skills', <IconTool size={16} />], ['computer', 'Computer use', <IconTool size={16} />], ['cli', translateUi("K\u1EBFt n\u1ED1i CLI"), <IconTool size={16} />], ['permissions', translateUi("Quy\u1EC1n"), <IconShield size={16} />], ['usage', translateUi("H\u1EA1n m\u1EE9c"), <IconGauge size={16} />], ...(window.supercha?.remote ? [] : [['remote', en ? 'Phone remote' : 'Điều khiển từ xa', <IconPhone />]])];
   return <div className="modal-backdrop" onMouseDown={e => {
     if (e.target === e.currentTarget) onClose();
   }}>
@@ -340,6 +503,7 @@ export default function SettingsModal({
 
           {['general', 'extensions', 'computer'].includes(tab) && <ExtensionsSettings tab={tab} />}
           {tab === 'appearance' && <AppearanceSettings look={look} onLook={onLook} en={en} />}
+          {tab === 'remote' && <RemoteSettings en={en} />}
           {tab === 'chat' && <>
               <h2><T vi="Trò chuyện" en="Chat" /></h2>
               <p className="muted"><T vi="Khi agent đang trả lời mà bạn gửi thêm tin nhắn:" en="When you send a message while the agent is still answering:" /></p>

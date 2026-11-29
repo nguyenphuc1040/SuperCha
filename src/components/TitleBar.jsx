@@ -34,7 +34,7 @@ function TrafficLights() {
   );
 }
 
-export default function TitleBar({ sidebarOpen, onToggleSidebar, onNewChat, title, subtitle }) {
+export default function TitleBar({ sidebarOpen, onToggleSidebar, onNewChat, title, subtitle, working = 0, officeOpen, onOffice, browserOpen, onBrowser }) {
   const mac = navigator.userAgent.includes('Mac');
   return (
     <div className={`titlebar ${mac ? 'mac' : ''}`} onDoubleClick={(e) => e.preventDefault()}>
@@ -56,7 +56,16 @@ export default function TitleBar({ sidebarOpen, onToggleSidebar, onNewChat, titl
         {title && <span className="tb-title-main">{title}</span>}
         {subtitle && <span className="tb-title-sub">{subtitle}</span>}
       </div>
-      {mac ? <div className="tb-controls-space" /> : <TrafficLights />}
+      <div className="tb-right no-drag">
+        {onBrowser && <button className={`tb-btn ${browserOpen ? 'on' : ''}`} onClick={onBrowser} title={translateUi(browserOpen ? 'Đóng trình duyệt xem trước' : 'Trình duyệt xem trước (hộp cát)')}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></svg>
+        </button>}
+        {onOffice && <button className={`tb-btn tb-office ${officeOpen ? 'on' : ''} ${working ? 'live' : ''}`} onClick={onOffice} title={translateUi('Văn phòng agent: ai đang làm gì')}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 9h1M14 9h1M9 13h1M14 13h1M10 21v-4h4v4" /></svg>
+          {working > 0 && <span className="tb-badge">{working}</span>}
+        </button>}
+      </div>
+      {mac || window.supercha?.remote ? <div className="tb-controls-space" /> : <TrafficLights />}
     </div>
   );
 }

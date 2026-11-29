@@ -12,8 +12,25 @@ import { applyTheme } from './lib/theme.js';
 import PermissionModal from './components/PermissionModal.jsx';
 import { IconFolder, IconPlus, IconSparkle } from './components/Icons.jsx';
 import { handleCopyClick } from './lib/markdown.js';
+import { agentMeta } from './lib/agents.js';
+const agentColor = (name) => agentMeta(name).color;
 import { invalidateResource, invalidateResources, writeResource } from './lib/resourceCache.js';
+import BrowserPanel from './components/BrowserPanel.jsx';
+import ParticleWave from './components/ParticleWave.jsx';
+import OfficeView, { actionOf } from './components/OfficeView.jsx';
+import { activityFrom, mergeActivity } from './lib/activity.js';
 const api = window.supercha;
+const LOCAL_LINK = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?(?:\/[^\s)`'"<>\]]*)?/gi;
+/** localhost URLs the agents mentioned in this chat, newest first: one-click preview targets. */
+function localLinks(messages) {
+  const found = [];
+  for (let i = messages.length - 1; i >= 0 && found.length < 4; i--) {
+    const m = messages[i];
+    const texts = m.role === 'user' ? [m.text] : [...(m.blocks ?? []), ...(m.runs ?? []).flatMap((r) => r.blocks ?? [])].filter((b) => b.type === 'text' || b.type === 'tool').map((b) => `${b.text ?? ''} ${b.output ?? ''}`);
+    for (const t of texts) for (const u of String(t ?? '').match(LOCAL_LINK) ?? []) { const clean = u.replace(/[.,;:]+$/, ''); if (!found.includes(clean)) found.push(clean); }
+  }
+  return found.slice(0, 4);
+}
 function upsert(list, msg) {
   const i = list.findIndex(m => m.id === msg.id);
   if (i < 0) return [...list, msg];
@@ -32,7 +49,7 @@ export default function App() {
   const [quota, setQuota] = useState({});
   const [policy, setPolicy] = useState({});
   const [away, setAway] = useState(false); // scrolled up far enough to show the jump-to-bottom button
-  const [look, setLook] = useState({ theme: 'dark', accent: 'default' }); // color theme + main color
+  const [look, setLook] = useState({ theme: 'dark', accent: 'default', fx: 'full', term: 'green' }); // color theme + main color
   // Accounts per CLI: { claude: { accounts: [...], active } }, and the one picked for each CLI here.
   const [accountsData, setAccountsData] = useState({});
   const [accountSel, setAccountSel] = useState({});
@@ -51,7 +68,9 @@ export default function App() {
   const [chatW, setChatW, resetChatW] = useStoredSize('chat', 800, 520, 4000);
   const mainRef = useRef(null);
   const chatWidthNow = () => Math.min(chatW, (mainRef.current?.clientWidth ?? 1200) - 48);
-  const [sidebarOpen, setSidebarOpen] = useState(() => { try { return localStorage.getItem('sidebarOpen') !== '0'; } catch { return true; } });
+  // Phone-sized screens: the sidebar is a drawer over the chat, closed by default.
+  const narrow = () => window.matchMedia('(max-width: 760px)').matches;
+  const [sidebarOpen, setSidebarOpen] = useState(() => { if (narrow()) return false; try { return localStorage.getItem('sidebarOpen') !== '0'; } catch { return true; } });
   useEffect(() => { try { localStorage.setItem('sidebarOpen', sidebarOpen ? '1' : '0'); } catch { /* ignore */ } }, [sidebarOpen]);
   useEffect(() => {
     const key = (e) => { if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); setSidebarOpen((o) => !o); } };
@@ -66,6 +85,13 @@ export default function App() {
     reviewer: 'claude'
   });
   const [permQueue, setPermQueue] = useState([]);
+  // Live activity of every agent in every thread (office view, title bar badge) and a short feed.
+  const [activity, setActivity] = useState({});
+  const [feed, setFeed] = useState([]);
+  const lastSeen = useRef(new Map());
+  const [officeOpen, setOfficeOpen] = useState(false);
+  const [browser, setBrowser] = useState({ open: false, request: null });
+  const [browserW, setBrowserW, resetBrowserW] = useStoredSize('browser', 560, 340, 1600);
   const [error, setError] = useState(null);
   const threadRef = useRef(null);
   const scrollRef = useRef(null);
@@ -106,7 +132,9 @@ export default function App() {
       setEffort(ok.includes(pref.agent) ? pref.effort ?? '' : '');
       if (pref.autonomy) setAutonomy(pref.autonomy);
       if (pref.busySend) setBusySend(pref.busySend);
-      const savedLook = { theme: pref.theme ?? 'dark', accent: pref.accent ?? 'default' };
+      let savedLook = { theme: pref.theme ?? 'dark', accent: pref.accent ?? 'default', fx: pref.fx ?? 'full', term: pref.term ?? 'green', termCustom: pref.termCustom ?? [] };
+      // On the phone remote the look is the phone's own (picked there, kept in its localStorage).
+      if (api.remote) { try { savedLook = { ...savedLook, ...JSON.parse(localStorage.getItem('supercha-theme') || '{}') }; } catch { /* keep the PC's */ } }
       setLook(savedLook);
       applyTheme(savedLook);
       const others = ok.filter(n => n !== 'claude');
@@ -126,7 +154,26 @@ export default function App() {
     }) => {
       if (message.role === 'assistant' && ['done','failed','stopped'].includes(message.status)) invalidateResources('context:');
       if (tid === threadRef.current) setMessages(list => upsert(list, message));
-    }), api.onThreads(setThreads), api.onQuota(({
+      const entries = activityFrom(tid, message);
+      if (entries.length) {
+        setActivity(a => mergeActivity(a, entries));
+        const events = [];
+        for (const e of entries) {
+          const action = actionOf(e);
+          const key = `${tid}:${e.agent}`;
+          const sig = `${e.msgId}|${action}|${e.tool ?? ''}|${e.status === 'running' && e.phase === 'working' ? e.detail : ''}`;
+          const prev = lastSeen.current.get(key);
+          if (prev === sig) continue;
+          lastSeen.current.set(key, sig);
+          // Feed shows tool use, start and end of a run; streaming text and repeated thinking stay out.
+          const firstOfRun = !prev?.startsWith(`${e.msgId}|`);
+          if (action === 'writing' || (action === 'thinking' && !firstOfRun)) continue;
+          events.push({ id: `${key}:${Date.now()}:${Math.random()}`, ts: Date.now(), agent: e.agent, threadId: tid, action, detail: e.phase === 'working' ? e.detail.slice(0, 90) : '' });
+        }
+        if (events.length) setFeed(f => [...events.reverse(), ...f].slice(0, 60));
+      }
+    }),
+    api.onPreviewOpen?.(({ url }) => setBrowser({ open: true, request: { url, nonce: Date.now() } })) ?? (() => {}), api.onThreads(setThreads), api.onQuota(({
       agent: a,
       quota: q
     }) => setQuota(x => ({
@@ -151,6 +198,7 @@ export default function App() {
   const selectThread = async id => {
     const t = await api.getThread(id);
     if (!t) return;
+    if (narrow()) setSidebarOpen(false);
     threadRef.current = id;
     setThreadId(id);
     setProjectId(t.projectId);
@@ -164,7 +212,28 @@ export default function App() {
     if (t.accounts) setAccountSel(s => ({ ...s, ...t.accounts }));
     stick.current = true;
   };
+  // Phone remote: is the PC reachable? (remoteApi.js fires these)
+  const [remoteOffline, setRemoteOffline] = useState(false);
+  useEffect(() => {
+    const on = (e) => setRemoteOffline(e.detail === 'offline');
+    window.addEventListener('supercha-remote', on);
+    return () => window.removeEventListener('supercha-remote', on);
+  }, []);
+  // Phone remote: after the screen was locked the event stream missed updates, so reload.
+  useEffect(() => {
+    const resync = async () => {
+      try {
+        const d = await api.init();
+        setProjects(d.projects); setThreads(d.threads); setQuota(d.quota ?? {});
+        const id = threadRef.current;
+        if (id) { const t = await api.getThread(id); if (t && threadRef.current === id) setMessages(t.messages); }
+      } catch { /* offline: the next resync tries again */ }
+    };
+    window.addEventListener('supercha-resync', resync);
+    return () => window.removeEventListener('supercha-resync', resync);
+  }, []);
   const newChat = pid => {
+    if (narrow()) setSidebarOpen(false);
     threadRef.current = null;
     setThreadId(null);
     setMessages([]);
@@ -272,17 +341,20 @@ export default function App() {
   const queue = summary?.queue ?? [];
   const empty = messages.length === 0 && !queue.length;
   if (!api) return <div className="pad">SuperCha cần chạy trong Electron (npm run dev).</div>;
-  const titleBar = (title, subtitle) => <TitleBar sidebarOpen={sidebarOpen} onToggleSidebar={() => setSidebarOpen((o) => !o)} onNewChat={() => newChat(projectId)} title={title} subtitle={subtitle} />;
+  const workingCount = threads.filter(t => t.running).length;
+  const titleBar = (title, subtitle) => <TitleBar sidebarOpen={sidebarOpen} onToggleSidebar={() => setSidebarOpen((o) => !o)} onNewChat={() => newChat(projectId)} title={title} subtitle={subtitle}
+    working={workingCount} officeOpen={officeOpen} onOffice={() => setOfficeOpen(o => !o)} browserOpen={browser.open} onBrowser={api.remote ? null : () => setBrowser(b => ({ ...b, open: !b.open }))} />;
   if (!ready) return <div className="shell">{titleBar()}<div className="boot">{error ?? translateUi("\u0110ang kh\u1EDFi \u0111\u1ED9ng\u2026")}</div></div>;
   const composer = <Composer disabled={!project || !available.length} busy={busy} busySend={busySend} accounts={agentAccounts} account={currentAccount} onAccount={pickAccount} onSend={send} onStop={() => api.stop(threadId)} autonomy={autonomy} setAutonomy={setAutonomy} team={team} setTeam={setTeam} available={available} autoFocusKey={threadId ?? `new-${projectId}`} agents={agents} models={models} agent={agent} model={model} effort={effort} onModel={changeModel} onEffort={changeEffort} quota={quotaView} onRefreshQuota={a => api.refreshQuota(a, a === agent ? currentAccount : undefined)} onOpenSettings={setSettingsTab} onModelsUpdate={(a, list) => setModels(m => ({ ...m, [a]: list }))} placeholder={!available.length ? (language === 'en' ? 'Enable a CLI in Settings to start' : 'Bật một CLI trong Cài đặt để bắt đầu') : project ? team.on ? translateUi("M\xF4 t\u1EA3 m\u1EE5c ti\xEAu, nh\xF3m agent s\u1EBD l\xEAn k\u1EBF ho\u1EA1ch, l\xE0m v\xE0 review\u2026") : `${language === 'en' ? 'Message' : 'Nhắn cho'} ${available.find(a => a.name === agent)?.label ?? agent}…` : translateUi("Th\xEAm th\u01B0 m\u1EE5c d\u1EF1 \xE1n \u0111\u1EC3 b\u1EAFt \u0111\u1EA7u")} />;
   return <div className="shell">
     {titleBar(summary?.title, project && (project.folders?.length > 1 ? `${project.name} · ${project.folders.length} ${language === 'en' ? 'folders' : 'thư mục'}` : project.name))}
     <div className="app" style={{ '--side-w': `${sideW}px`, '--chat-w': `${chatW}px` }}>
+      {sidebarOpen && <div className="side-scrim" onClick={() => setSidebarOpen(false)} />}
       {sidebarOpen && <Sidebar projects={projects} threads={threads} currentThreadId={threadId} currentProjectId={projectId} agents={agents} onOpenSettings={setSettingsTab} onNewChat={newChat} onSelectThread={selectThread} onAddProjects={addProjects} onRemoveProject={removeProject} onRevealProject={id => api.revealProject(id)} onProjectContext={setContextProjectId} onEditProject={(p) => setProjectDialog({ project: p })} onRenameThread={(id, t) => api.renameThread(id, t)} onDeleteThread={deleteThread} />}
       {sidebarOpen && <Splitter className="split-side" title={translateUi('Kéo để đổi độ rộng · nhấp đúp để về mặc định')}
         onStart={() => sideW} onResize={(start, dx) => setSideW(start + dx)} onReset={resetSideW} />}
 
-      <main className="main" ref={mainRef}>
+      <main className={`main ${busy ? 'is-busy' : ''}`} ref={mainRef} style={{ '--busy-color': agentColor(agent) }}>
         {projects.length > 0 && !empty && <>
           {/* both edges of the centred chat column; dragging one edge widens it symmetrically */}
           <Splitter className="split-chat left" title={translateUi('Kéo để đổi độ rộng · nhấp đúp để về mặc định')}
@@ -297,15 +369,18 @@ export default function App() {
           {project && <span className="chip-project" title={project.path}><IconFolder size={14} /> {translateUi(project.name)}</span>}
         </header>
 
+        {api.remote && remoteOffline && <div className="remote-offline"><span className="ro-dot" /><T vi="Mất kết nối với máy tính. Đang thử kết nối lại…" en="Lost connection to the PC. Reconnecting…" /></div>}
         {error && <div className="banner" onClick={() => setError(null)}>{translateUi(error)}</div>}
 
         {projects.length === 0 ? <div className="welcome">
             <img className="brand-hero" src="./brand/supercha-logo.png" alt="SuperCha" draggable="false" />
+            <ParticleWave className="hero-wave" height={36} />
             <h1><T vi="Chào mừng tới SuperCha" en="Welcome to SuperCha" /></h1>
             <p><T vi="Một khung chat cho Claude Code, Antigravity và Codex. Thêm thư mục dự án để bắt đầu, mỗi dự án có nhiều cuộc trò chuyện riêng." en="One chat for Claude Code, Antigravity and Codex. Add a project folder to start, with separate chats for each project." /></p>
             <button className="btn primary big" onClick={addProjects}><IconPlus size={18} /><T vi="Thêm thư mục dự án" en="Add project folder" /></button>
           </div> : empty ? <div className="hero">
             <img className="brand-hero" src="./brand/supercha-logo.png" alt="SuperCha" draggable="false" />
+            <ParticleWave className="hero-wave" height={36} />
             <h1>{project ? <><T vi="Hôm nay làm gì với" en="What shall we work on in" />{' '}<span className="accent">{translateUi(project.name)}</span>?</> : translateUi("Ch\u1ECDn m\u1ED9t d\u1EF1 \xE1n")}</h1>
             {translateUi(composer)}
           </div> : <>
@@ -329,6 +404,16 @@ export default function App() {
             </div>
           </>}
       </main>
+
+      {browser.open && <>
+        <Splitter className="split-browser" style={{ right: `${browserW - 5}px` }} title={translateUi('Kéo để đổi độ rộng · nhấp đúp để về mặc định')}
+          onStart={() => browserW} onResize={(start, dx) => setBrowserW(start - dx)} onReset={resetBrowserW} />
+        <div className="browser-wrap" style={{ width: browserW }}>
+          <BrowserPanel request={browser.request} suggestions={localLinks(messages)} onClose={() => setBrowser(b => ({ ...b, open: false }))} />
+        </div>
+      </>}
+
+      {officeOpen && <OfficeView projects={projects} threads={threads} agents={agents} activity={activity} feed={feed} onOpenThread={selectThread} onClose={() => setOfficeOpen(false)} />}
 
       {projectDialog && <ProjectDialog project={projectDialog.project} onClose={() => setProjectDialog(null)} onSaved={projectSaved} />}
 

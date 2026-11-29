@@ -614,11 +614,11 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 .acct-head { display: flex; align-items: center; gap: 8px; }
 .acct-row { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 12px; }
 .acct-row.on { border-color: color-mix(in srgb, var(--blue) 60%, var(--line)); background: color-mix(in srgb, var(--blue) 6%, transparent); }
-.acct-avatar { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; flex: none; font-weight: 600; font-size: 13px; background: var(--blue); color: #fff; }
+.acct-avatar { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; flex: none; font-weight: 600; font-size: 13px; background: var(--blue); color: var(--on-blue, #fff); }
 .acct-avatar.off { background: var(--surface-2); color: var(--muted); }
 .acct-info { flex: 1; min-width: 0; }
 .acct-name { display: flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.acct-badge { font-size: 11px; font-weight: 500; padding: 1px 7px; border-radius: 999px; background: var(--blue); color: #fff; }
+.acct-badge { font-size: 11px; font-weight: 500; padding: 1px 7px; border-radius: 999px; background: var(--blue); color: var(--on-blue, #fff); }
 .acct-tag { font-size: 11px; color: var(--faint); font-weight: 400; }
 .acct-sub { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .acct-actions { display: flex; align-items: center; gap: 6px; flex: none; }

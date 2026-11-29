@@ -127,6 +127,32 @@ test('transcript hands earlier turns to a new agent', () => {
   assert.strictEqual(t, 'USER: hi\n\nCLAUDE: hello');
 });
 
+test('transcript hands over tool activity, failures and the plan', () => {
+  const t = transcript([{ role: 'user', text: 'fix it' }, { role: 'assistant', kind: 'run', agent: 'claude', status: 'failed', blocks: [
+    { type: 'tool', tool: 'Read', input: 'src/a.ts', status: 'ok', output: 'secret file body' },
+    { type: 'tool', tool: 'Bash', input: 'npm test', status: 'error', output: 'FAIL expected 1 got 2' },
+    { type: 'plan', steps: [{ title: 'Fix bug', status: 'in_progress' }] },
+    { type: 'error', text: 'quota exceeded' },
+  ] }]);
+  assert.match(t, /CLAUDE \(failed\):/);
+  assert.match(t, /- Read: src\/a\.ts\n/);
+  assert.match(t, /- Bash: npm test \[FAILED\] -> FAIL expected 1 got 2/);
+  assert.match(t, /- error: quota exceeded/);
+  assert.match(t, /- plan: \[~\] Fix bug/);
+  assert.ok(!t.includes('secret file body'), 'successful tool output stays out');
+});
+
+test('long transcripts keep the first request and the newest entries whole', () => {
+  const msgs = [{ role: 'user', text: 'GOAL build X' }];
+  for (let i = 0; i < 50; i++) msgs.push({ role: 'user', text: `msg ${i} ` + 'x'.repeat(80) });
+  const t = transcript(msgs, 800);
+  assert.ok(t.length <= 800);
+  assert.ok(t.startsWith('USER (first message): GOAL build X'));
+  assert.match(t, /earlier entries omitted/);
+  assert.ok(t.endsWith(msgs[50].text));
+  assert.ok(!t.includes('msg 0 '));
+});
+
 test('project context shares other tools rules but not the agent own file', async () => {
   const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
   const { buildContext } = require('../electron/core/context.cjs');

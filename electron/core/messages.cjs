@@ -163,26 +163,64 @@ function findImagePaths(text) {
   return [...out].filter((p) => !/^https?:/i.test(p)).slice(0, 12);
 }
 
-/** Plain-text transcript of recent messages, for handing context to an agent joining mid-thread. */
-function transcript(messages, maxChars = 6000) {
+const clip = (v, n) => { const t = String(v ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '…' : t; };
+const TOOLS_PER_RUN = 30;
+
+/** What an agent did besides talking: tool calls (errors with a short excerpt), errors, the plan. */
+function activity(blocks = []) {
   const lines = [];
-  for (const m of messages) {
-    if (m.role === 'user') lines.push(`USER: ${m.text}${m.attachments?.length ? ` [attached: ${m.attachments.map((a) => a.name).join(', ')}]` : ''}`);
-    else if (m.kind === 'pipeline') {
-      for (const run of m.runs ?? []) {
-        const body = (run.blocks ?? []).filter(x => x.type === 'text').map(x => x.text).join('\n');
-        if (body) lines.push(`${run.agent} (${run.label ?? 'team'}): ${body}`);
-      }
-      if (m.review) lines.push(`TEAM REVIEW: ${m.review}`);
-    }
-    else if (m.kind === 'run') {
-      const text = m.blocks.filter((x) => x.type === 'text').map((x) => x.text).join('\n').trim();
-      if (text) lines.push(`${m.agent.toUpperCase()}: ${text}`);
-    }
+  const tools = blocks.filter((x) => x.type === 'tool');
+  for (const t of tools.slice(-TOOLS_PER_RUN)) {
+    const mark = t.status === 'error' ? ' [FAILED]' : t.status === 'running' ? ' [interrupted]' : '';
+    lines.push(`  - ${t.tool}: ${clip(t.input, 160)}${mark}${t.status === 'error' && t.output ? ` -> ${clip(t.output, 200)}` : ''}`);
   }
-  let out = lines.join('\n\n');
-  if (out.length > maxChars) out = '…' + out.slice(-maxChars);
-  return out;
+  if (tools.length > TOOLS_PER_RUN) lines.unshift(`  - (${tools.length - TOOLS_PER_RUN} earlier tool calls omitted)`);
+  for (const e of blocks.filter((x) => x.type === 'error')) lines.push(`  - error: ${clip(e.text, 200)}`);
+  const plan = blocks.find((x) => x.type === 'plan');
+  if (plan?.steps?.length) lines.push('  - plan: ' + plan.steps.map((st) => `[${st.status === 'completed' ? 'x' : st.status === 'in_progress' ? '~' : ' '}] ${clip(st.title, 60)}`).join('; '));
+  return lines.length ? 'Actions:\n' + lines.join('\n') : '';
+}
+
+function runEntry(name, blocks, status) {
+  const text = (blocks ?? []).filter((x) => x.type === 'text').map((x) => x.text).join('\n').trim();
+  const acts = activity(blocks);
+  if (!text && !acts) return null;
+  const state = status === 'stopped' ? ' (stopped by user)' : status === 'failed' ? ' (failed)' : '';
+  return `${name}${state}:${text ? ' ' + text : ''}${acts ? '\n' + acts : ''}`;
+}
+
+/**
+ * Plain-text transcript of recent messages, for handing context to an agent joining mid-thread.
+ * Includes what earlier agents did (tool calls, failures, plan), not just what they said. When it is
+ * too long, whole old entries are dropped (newest kept); the thread's first user message stays as the goal.
+ */
+function transcript(messages, maxChars = 6000) {
+  const entries = [];
+  for (const m of messages) {
+    if (m.role === 'user') entries.push(`USER: ${m.text}${m.attachments?.length ? ` [attached: ${m.attachments.map((a) => a.name).join(', ')}]` : ''}`);
+    else if (m.kind === 'pipeline') {
+      for (const run of m.runs ?? []) { const e = runEntry(`${run.agent} (${run.label ?? 'team'})`, run.blocks, run.status); if (e) entries.push(e); }
+      if (m.review) entries.push(`TEAM REVIEW: ${m.review}`);
+    }
+    else if (m.kind === 'run') { const e = runEntry(m.agent.toUpperCase(), m.blocks, m.status); if (e) entries.push(e); }
+  }
+  const full = entries.join('\n\n');
+  if (full.length <= maxChars) return full;
+
+  const goal = entries.findIndex((e) => e.startsWith('USER: '));
+  const head = goal >= 0 ? clip(entries[goal], Math.floor(maxChars / 5)) : '';
+  let budget = maxChars - head.length - 60;
+  const kept = [];
+  for (let i = entries.length - 1; i > goal; i--) {
+    const e = entries[i];
+    if (e.length + 2 > budget) {
+      if (!kept.length) kept.unshift('…' + e.slice(-Math.max(0, budget - 1))); // newest entry alone is too long
+      break;
+    }
+    kept.unshift(e); budget -= e.length + 2;
+  }
+  const omitted = entries.length - kept.length - (goal >= 0 ? 1 : 0);
+  return [head && `${head.replace(/^USER: /, 'USER (first message): ')}`, omitted > 0 && `(… ${omitted} earlier entries omitted …)`, ...kept].filter(Boolean).join('\n\n');
 }
 
 module.exports = { applyEvent, newRunMessage, transcript, summarize, findImagePaths, normalizePlan, planFromToolCall };

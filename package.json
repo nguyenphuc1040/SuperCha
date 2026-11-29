@@ -1,15 +1,17 @@
 {
   "name": "supercha",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "SuperCha â€“ an orchestrator desktop app that drives Claude Code, Codex, Gemini and other agent CLIs as workers.",
+  "description": "SuperCha - an orchestrator desktop app that drives Claude Code, Codex, Gemini and other agent CLIs as workers.",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "concurrently -k -n vite,electron -c cyan,magenta \"vite\" \"wait-on tcp:127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
     "build": "vite build",
+    "dist:win": "npm run build && electron-builder --win portable --x64",
     "start": "vite build && electron .",
-    "test": "node --test test/core.test.cjs test/hook.test.cjs test/extensions.test.cjs test/projects.test.cjs test/cli-tasks.test.cjs test/attachments.test.cjs test/cli-enabled.test.cjs test/prompt-context.test.cjs test/chat-queue.test.cjs test/resource-cache.test.cjs",
+    "test": "node --test test/core.test.cjs test/hook.test.cjs test/extensions.test.cjs test/projects.test.cjs test/cli-tasks.test.cjs test/attachments.test.cjs test/cli-enabled.test.cjs test/prompt-context.test.cjs test/chat-queue.test.cjs test/resource-cache.test.cjs test/remote.test.cjs",
     "smoke": "electron test/desktop-smoke.cjs",
+    "smoke:portable": "node test/portable-smoke.cjs",
     "e2e": "node test/e2e.cjs",
     "e2e:flow": "node test/e2e-flow.cjs",
     "e2e:context": "node test/e2e-context.cjs",
@@ -23,18 +25,70 @@
     "desktop:models": "electron test/desktop-model-picker.cjs",
     "e2e:plan": "node test/e2e-plan.cjs",
     "desktop:avatars": "electron test/desktop-avatars.cjs",
-    "desktop:modals": "electron test/desktop-modal-cache.cjs"
+    "desktop:modals": "electron test/desktop-modal-cache.cjs",
+    "dist:win:setup": "npm run build && electron-builder --win nsis --x64",
+    "apk": "node android/build-apk.cjs"
+  },
+  "build": {
+    "appId": "com.supercha.desktop",
+    "productName": "SuperCha",
+    "directories": {
+      "output": "release"
+    },
+    "asar": false,
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "public/brand/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/branding/supercha.ico",
+      "signExecutable": false
+    },
+    "portable": {
+      "artifactName": "SuperCha-${version}-Windows-x64.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "SuperCha",
+      "installerIcon": "assets/branding/supercha.ico",
+      "uninstallerIcon": "assets/branding/supercha.ico",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "SuperCha-Setup-${version}-Windows-x64.${ext}"
+    }
   },
   "dependencies": {
     "cross-spawn": "^7.0.6",
     "dompurify": "^3.2.6",
-    "marked": "^15.0.12"
+    "marked": "^15.0.12",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
     "cross-env": "^7.0.3",
     "electron": "^33.2.1",
+    "electron-builder": "^26.18.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "vite": "^6.0.7",

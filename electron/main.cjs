@@ -5,9 +5,38 @@
 //   runtime/   process runner, ACP client, permission bridge, orchestrator (runs & pipelines)
 //   services/  chat, CLI info + setup tasks, project context, bus to the window
 //   ipc/       channels the window can call
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, shell, dialog, session } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+
+// SuperCha's MCP servers run as `SuperCha.exe <server>.cjs` with ELECTRON_RUN_AS_NODE=1. Some agent CLIs
+// do not pass that env var on to MCP servers, and the exe then boots as a full app with its own window.
+// Detect that launch and re-run the server script as plain Node (the Electron main process cannot read
+// stdin on Windows), handing it our stdio. No window, no services.
+const HELPER_SCRIPTS = new Set(['progress-server.cjs', 'computer-server.cjs'].map((f) => path.join(__dirname, f).toLowerCase()));
+const helperScript = process.argv.slice(1).find((a) => HELPER_SCRIPTS.has(path.resolve(a).toLowerCase()));
+if (helperScript) {
+  const child = require('node:child_process').spawn(process.execPath, [path.resolve(helperScript)], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'inherit', windowsHide: true,
+  });
+  child.on('exit', (code) => app.exit(code ?? 0));
+  child.on('error', () => app.exit(1));
+  app.on('window-all-closed', () => {});
+  return;
+}
+
+// One window per profile: any other launch focuses the running app instead of opening a new one.
+if (!app.requestSingleInstanceLock()) {
+  app.exit(0);
+  return;
+}
+app.on('second-instance', () => {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+});
+
 const { Store } = require('./core/store.cjs');
 const { Extensions } = require('./core/extensions.cjs');
 const { Attachments } = require('./core/attachments.cjs');
@@ -21,11 +50,17 @@ const { Accounts } = require('./core/accounts.cjs');
 const { ChatService } = require('./services/chatService.cjs');
 const { ContextService } = require('./services/contextService.cjs');
 const { registerIpc } = require('./ipc/index.cjs');
+const { RemoteServer } = require('./services/remoteServer.cjs');
+
+// Software rendering avoids blank windows on Windows graphics drivers.
+// This must run before Electron initializes Chromium.
+app.disableHardwareAcceleration();
 
 let win;
 let store;
 let permissions;
 let agents;
+let remote; // phone remote control (services/remoteServer.cjs)
 const runner = new CliRunner();
 
 async function boot() {
@@ -62,7 +97,10 @@ async function boot() {
   context.chat = chat;
   runner.on('event', (ev) => chat.onAgentEvent(ev));
 
-  registerIpc({ getWindow: () => win, store, permissions, chat, agents, context, extensions, attachments, accounts });
+  const handlers = registerIpc({ getWindow: () => win, store, permissions, chat, agents, context, extensions, attachments, accounts, bus, remote: () => remote });
+  remote = new RemoteServer({ store, handlers, distDir: path.join(__dirname, '..', 'dist'), onChange: () => bus.send('remote:changed', { clients: remote.clients.size }) });
+  bus.listen((ch, payload) => remote.broadcast(ch, payload));
+  if (remote.prefs.enabled) remote.start().catch(() => {});
   agents.warmUp();
   return bus;
 }
@@ -78,6 +116,7 @@ function migrateV1Settings(userData) {
 
 function createWindow(bus) {
   win = new BrowserWindow({
+    show: false,
     width: 1360, height: 880, minWidth: 820, minHeight: 560,
     backgroundColor: '#212121', title: 'SuperCha',
     icon: path.join(__dirname, '..', 'public', 'brand', 'supercha-logo.png'),
@@ -85,22 +124,67 @@ function createWindow(bus) {
     // macOS-style close / minimize / zoom buttons on Windows. macOS keeps its real ones.
     titleBarStyle: 'hidden',
     ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 14, y: 13 } } : {}),
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+    // webviewTag: the sandboxed preview browser (src/components/BrowserPanel.jsx), locked down in previewSandbox().
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: true },
   });
   bus.setWindow(win);
+  // Display the first painted frame instead of the empty background window.
+  // Started with Windows (Settings → Phone remote): stay in the taskbar, minimized, serving the phone.
+  win.once('ready-to-show', () => { if (process.argv.includes('--hidden')) { win.showInactive(); win.minimize(); } else win.show(); });
+  win.webContents.on('did-fail-load', (_e, code, description, url, isMainFrame) => {
+    if (isMainFrame) dialog.showErrorBox('SuperCha', `Không tải được giao diện (${code}): ${description}\n${url}`);
+  });
   const sendMax = () => bus.send('window:state', { maximized: win.isMaximized(), fullscreen: win.isFullScreen() });
   for (const ev of ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) win.on(ev, sendMax);
   win.setMenuBarVisibility(false);
-  if (process.env.VITE_DEV_SERVER_URL) win.loadURL(process.env.VITE_DEV_SERVER_URL);
+  const devServer = !app.isPackaged && process.env.VITE_DEV_SERVER_URL;
+  if (devServer) win.loadURL(devServer);
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
-  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    // Local dev-server links from the chat open in the preview browser; everything else in the system browser.
+    if (LOCAL_URL.test(url)) bus.send('preview:open', { url });
+    else if (/^https?:/.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
   win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith(process.env.VITE_DEV_SERVER_URL ?? 'file:')) { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url); }
+    if (!url.startsWith(devServer || 'file:')) { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url); }
+  });
+}
+
+const LOCAL_URL = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/i;
+const PREVIEW_PARTITION = 'supercha-preview'; // no "persist:" prefix: cookies and storage live in memory only
+const PREVIEW_URL = /^(https?:|file:|about:blank$)/i;
+
+/**
+ * The preview browser is a <webview> in its own in-memory session: no preload, no Node, sandboxed,
+ * every permission (camera, mic, location, notifications…) denied, downloads cancelled, popups
+ * kept inside the preview and only http(s)/file pages allowed.
+ */
+function previewSandbox() {
+  const ses = session.fromPartition(PREVIEW_PARTITION);
+  ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  ses.setPermissionCheckHandler(() => false);
+  ses.setDevicePermissionHandler?.(() => false);
+  ses.on('will-download', (e) => e.preventDefault());
+  app.on('web-contents-created', (_e, contents) => {
+    contents.on('will-attach-webview', (e, prefs, params) => {
+      delete prefs.preload;
+      Object.assign(prefs, { nodeIntegration: false, nodeIntegrationInSubFrames: false, contextIsolation: true, sandbox: true, webSecurity: true, allowRunningInsecureContent: false, partition: PREVIEW_PARTITION });
+      if (params.src && !PREVIEW_URL.test(params.src)) e.preventDefault();
+    });
+    if (contents.getType() !== 'webview') return;
+    contents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:/i.test(url)) contents.loadURL(url).catch(() => {});
+      return { action: 'deny' };
+    });
+    contents.on('will-navigate', (e, url) => { if (!PREVIEW_URL.test(url)) e.preventDefault(); });
+    contents.on('will-redirect', (e, url) => { if (!PREVIEW_URL.test(url)) e.preventDefault(); });
   });
 }
 
 app.whenReady().then(async () => {
   const bus = await boot();
+  previewSandbox();
   createWindow(bus);
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(bus); });
 });
@@ -109,6 +193,7 @@ app.on('window-all-closed', () => {
   runner.cancelAll();
   agents?.cancelAll();
   permissions?.close();
+  remote?.stop();
   store?.flush();
   if (process.platform !== 'darwin') app.quit();
 });

@@ -74,4 +74,10 @@ contextBridge.exposeInMainWorld('supercha', {
   onPermission: on('permission:request'),
   onPermissionCancelled: on('permission:cancelled'),
   onCliTask: on('cli:task'),
+  onPreviewOpen: on('preview:open'),
+  // phone remote control (settings)
+  remoteGet: () => invoke('remote:get'),
+  remoteSet: (opts) => invoke('remote:set', opts),
+  remoteRotate: () => invoke('remote:rotate'),
+  onRemoteChanged: on('remote:changed'),
 });

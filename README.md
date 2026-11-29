@@ -13,6 +13,18 @@ npm run e2e -- claude            # smoke test với CLI thật (tốn một ít 
 npm run e2e:flow -- antigravity  # resume + từ chối quyền
 ```
 
+## Build bản Windows `.exe`
+
+```powershell
+npm install
+npm run dist:win
+npm run smoke:portable  # kiểm tra chính file .exe: giao diện, backend, cài đặt
+```
+
+File chạy trực tiếp (không cần cài đặt): `release/SuperCha-<version>-Windows-x64.exe`.
+Các AI CLI vẫn cần được cài đặt và đăng nhập trên máy sử dụng.
+Gói giữ các script bên ngoài ASAR để các CLI có thể chạy hook và MCP server đi kèm.
+
 ## Kiến trúc
 
 | File | Vai trò |

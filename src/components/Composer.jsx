@@ -6,6 +6,7 @@ import { ModelMenu, EffortMenu, ModeMenu, UsageRing } from './ComposerControls.j
 import AttachmentList, { saveBrowserFiles } from './Attachments.jsx';
 import Splitter, { useStoredSize } from './Splitter.jsx';
 import AccountMenu from './AccountMenu.jsx';
+import ParticleWave from './ParticleWave.jsx';
 export default function Composer({
   disabled,
   busy,
@@ -88,6 +89,7 @@ export default function Composer({
   const currentModel = models[agent]?.find(m => m.id === model);
   const agentInfo = agents.find(a => a.name === agent);
   return <div className="composer-wrap">
+      {busy && <ParticleWave className="busy-wave" active height={22} />}
       <div className={`composer ${dragging ? 'dragging' : ''}`} style={{ '--input-max': `${Math.max(280, inputH)}px` }}
         onDragOver={(e) => { if ([...e.dataTransfer.types].includes('Files')) { e.preventDefault(); setDragging(true); } }}
         onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false); }}
