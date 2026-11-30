@@ -6,7 +6,7 @@ const path = require('node:path');
 const cp = require('node:child_process');
 const { version } = require('../package.json');
 const root = path.resolve(__dirname, '..');
-const exe = path.join(root, 'release', `SuperCha-${version}-Windows-x64.exe`);
+const exe = process.argv[2] ? path.resolve(process.argv[2]) : path.join(root, 'release', `SuperCha-${version}-Windows-x64.exe`);
 const port = 19441;
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'supercha-portable-test-'));
 const env = { ...process.env, VITE_DEV_SERVER_URL: 'http://127.0.0.1:1' };
@@ -51,19 +51,27 @@ async function run() {
         if (!document.querySelector('.tb-brand img')?.naturalWidth) throw Error('Logo missing');
         const data = await window.supercha.init();
         if (!Array.isArray(data.projects) || !Array.isArray(data.agents)) throw Error('Backend init failed');
+        if (typeof window.supercha.workList !== 'function' || !Array.isArray(await window.supercha.workList())) throw Error('Workflow backend missing');
         const settings = [...document.querySelectorAll('button')].find(b => b.title === 'Cài đặt' || b.textContent.includes('Cài đặt'));
         if (!settings) throw Error('Settings missing');
         settings.click();
         await new Promise(r => setTimeout(r, 300));
         if (!document.querySelector('.settings-close')) throw Error('Settings did not open');
-        return { ui: true, backend: true, agents: data.agents.length, settings: true, url: location.protocol };
+        return { ui: true, backend: true, workflow: true, agents: data.agents.length, settings: true, url: location.protocol, entry: location.href };
       })()`,
       awaitPromise: true, returnByValue: true,
     });
     assert.ok(!result.result?.exceptionDetails, JSON.stringify(result.result?.exceptionDetails));
     assert.equal(result.result?.result?.value?.backend, true);
+    const loadedRoot=path.dirname(path.dirname(require('node:url').fileURLToPath(result.result.result.value.entry)));
+    const hash=p=>require('node:crypto').createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+    const checkModules=(rel)=>{for(const entry of fs.readdirSync(path.join(root,rel),{withFileTypes:true})){
+      const file=path.join(rel,entry.name);if(entry.isDirectory())checkModules(file);
+      else assert.equal(hash(path.join(loadedRoot,file)),hash(path.join(root,file)),`Packaged source differs: ${file}`);
+    }};
+    checkModules('electron');checkModules('dist');
     const screenshot = await send('Page.captureScreenshot');
-    fs.writeFileSync(path.join(root, 'release', 'portable-verified.png'), Buffer.from(screenshot.result.data, 'base64'));
+    fs.writeFileSync(path.join(path.dirname(exe), 'portable-verified.png'), Buffer.from(screenshot.result.data, 'base64'));
     console.log('PORTABLE SMOKE OK', JSON.stringify(result.result.result.value));
   } finally {
     socket?.close();

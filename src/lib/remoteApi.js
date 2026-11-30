@@ -8,10 +8,14 @@ const CALLS = {
   send: 'chat:send', stop: 'chat:stop', unqueue: 'chat:unqueue', reject: 'chat:reject',
   models: 'models:list', refreshQuota: 'quota:refresh', cliStatus: 'cli:status', accounts: 'accounts:list', setActiveAccount: 'accounts:setActive',
   setPolicy: 'policy:set', readImage: 'image:read', saveAttachment: 'attach:saveData', contextGet: 'context:get', extensions: 'extensions:get',
+  workList:'work:list',workGet:'work:get',workChanges:'work:changes',workDiff:'work:diff',workComment:'work:comment',workReviewed:'work:reviewed',
+  workApply:'work:apply',workDiscard:'work:discard',workRetry:'work:retry',workSettings:'work:settings',workSaveSettings:'work:saveSettings',
+  workDraft:'work:draft',workStart:'work:start',resumeQueue:'work:resumeQueue',workGit:'work:git',workGitAction:'work:gitAction',workJob:'work:job',workStopJob:'work:stopJob',
 };
 const EVENTS = {
   onMessage: 'thread:message', onThreads: 'threads:changed', onQuota: 'quota', onPermission: 'permission:request',
   onPermissionCancelled: 'permission:cancelled', onCliTask: 'cli:task',
+  onWorkChanged:'work:changed',
 };
 const PC_ONLY = 'Chỉ dùng được trên máy tính';
 

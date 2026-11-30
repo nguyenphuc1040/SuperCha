@@ -29,7 +29,7 @@ export function normalizeUrl(input) {
 
 const readRecent = () => { try { return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]').slice(0, 6); } catch { return []; } };
 
-export default function BrowserPanel({ request, suggestions = [], onClose }) {
+export default function BrowserPanel({ request, suggestions = [], onClose, onInspect }) {
   const view = useRef(null);
   const [src, setSrc] = useState(null); // first URL; later navigation goes through loadURL
   const [url, setUrl] = useState('');
@@ -41,6 +41,7 @@ export default function BrowserPanel({ request, suggestions = [], onClose }) {
   const [device, setDevice] = useState('fill');
   const [recent, setRecent] = useState(readRecent);
   const [bad, setBad] = useState(false);
+  const [picking,setPicking] = useState(false);
   const ready = useRef(false);
   const en = isEn();
 
@@ -89,6 +90,29 @@ export default function BrowserPanel({ request, suggestions = [], onClose }) {
   const dev = DEVICES.find((d) => d.id === device);
   const chips = [...new Set([...suggestions, ...recent, ...COMMON])].slice(0, 9);
   const httpsUrl = /^https:/i.test(url);
+  const pick=async()=>{
+    if(!ready.current)return;
+    if(picking){await view.current.executeJavaScript('window.__superchaPickerCancel?.()');setPicking(false);return;}
+    setPicking(true);
+    try{
+      const selected=await view.current.executeJavaScript(`new Promise(resolve=>{
+        window.__superchaPickerCancel?.();
+        const overlay=document.createElement('div');
+        Object.assign(overlay.style,{position:'fixed',pointerEvents:'none',zIndex:'2147483647',border:'2px solid #4c8bf5',background:'rgba(76,139,245,.12)'});document.documentElement.append(overlay);
+        const move=e=>{const r=e.target.getBoundingClientRect();Object.assign(overlay.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'});};
+        const cleanup=()=>{clearTimeout(timer);overlay.remove();document.removeEventListener('mousemove',move,true);document.removeEventListener('click',click,true);document.removeEventListener('keydown',key,true);delete window.__superchaPickerCancel;};
+        const click=e=>{e.preventDefault();e.stopImmediatePropagation();const el=e.target,r=el.getBoundingClientRect();
+          const parts=[];let node=el;for(let i=0;node && i<5;i++,node=node.parentElement){let s=node.tagName.toLowerCase();if(node.id){parts.unshift('#'+CSS.escape(node.id));break;}const p=node.parentElement;if(p){const siblings=[...p.children].filter(n=>n.tagName===node.tagName);if(siblings.length>1)s+=':nth-of-type('+(siblings.indexOf(node)+1)+')';}parts.unshift(s);}
+          const value={selector:parts.join(' > '),tag:el.tagName.toLowerCase(),text:(el.innerText||el.getAttribute('aria-label')||'').slice(0,500),url:location.href,source:el.closest('[data-source]')?.getAttribute('data-source')||'',box:{x:r.x,y:r.y,width:r.width,height:r.height}};cleanup();resolve(value);
+        };
+        const key=e=>{if(e.key==='Escape'){cleanup();resolve(null);}};
+        const timer=setTimeout(()=>{cleanup();resolve(null);},30000);
+        window.__superchaPickerCancel=()=>{cleanup();resolve(null);};
+        document.addEventListener('mousemove',move,true);document.addEventListener('click',click,true);document.addEventListener('keydown',key,true);
+      })`);
+      if(selected && typeof selected.selector==='string')onInspect?.(selected);
+    }catch(e){setError({text:e.message,code:'inspect',url});}finally{setPicking(false);}
+  };
 
   return <aside className="browser">
     <div className="br-bar">
@@ -111,6 +135,7 @@ export default function BrowserPanel({ request, suggestions = [], onClose }) {
       <select className="br-device" value={device} onChange={(e) => setDevice(e.target.value)} title={en ? 'Screen size' : 'Kích thước màn hình'}>
         {DEVICES.map((d) => <option key={d.id} value={d.id}>{en ? d.en : d.vi}{d.w ? ` · ${d.w}` : ''}</option>)}
       </select>
+      {onInspect && <button className={`icon-btn tiny ${picking?'accent':''}`} disabled={!src || loading} onClick={pick} aria-label={en?'Select an element for feedback':'Chọn phần tử để góp ý'} title={en?'Select an element for feedback':'Chọn phần tử để góp ý'} aria-pressed={picking}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 3v14l4-4 4 7 3-2-4-7 6-1Z"/><path d="M18 3v4M16 5h4"/></svg></button>}
       <button className="icon-btn tiny" disabled={!src} onClick={() => act((w) => (w.isDevToolsOpened() ? w.closeDevTools() : w.openDevTools()))} title="DevTools">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16" /></svg>
       </button>
@@ -118,6 +143,7 @@ export default function BrowserPanel({ request, suggestions = [], onClose }) {
       <button className="icon-btn tiny" onClick={onClose} title={en ? 'Close preview' : 'Đóng xem trước'}>✕</button>
     </div>
     <div className={`br-progress ${loading ? 'on' : ''}`} />
+    {picking && <div className="pad small" role="status"><T vi="Bấm phần tử cần sửa · Esc để hủy" en="Select an element to change · Esc to cancel" /></div>}
     <div className="br-stage">
       {src ? <div className={`br-frame ${dev.w ? 'device' : ''}`} style={dev.w ? { width: dev.w } : undefined}>
         <webview ref={view} src={src} partition="supercha-preview" className="br-view" />

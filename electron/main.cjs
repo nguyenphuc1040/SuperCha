@@ -48,6 +48,7 @@ const { Bus } = require('./services/bus.cjs');
 const { AgentService } = require('./services/agentService.cjs');
 const { Accounts } = require('./core/accounts.cjs');
 const { ChatService } = require('./services/chatService.cjs');
+const { WorkService } = require('./services/workService.cjs');
 const { ContextService } = require('./services/contextService.cjs');
 const { registerIpc } = require('./ipc/index.cjs');
 const { RemoteServer } = require('./services/remoteServer.cjs');
@@ -61,6 +62,7 @@ let store;
 let permissions;
 let agents;
 let remote; // phone remote control (services/remoteServer.cjs)
+let work;
 const runner = new CliRunner();
 
 async function boot() {
@@ -93,11 +95,12 @@ async function boot() {
     hookEnv: { SUPERCHA_PORT: String(port), SUPERCHA_TOKEN: permissions.token },
     contextFor: (cwd, agent, extraDirs) => context.contextFor(cwd, agent, extraDirs),
   });
-  chat = new ChatService({ store, bus, orchestrator, agents, attachments, accounts });
+  work = new WorkService({ store, bus, root: path.join(userData,'workspaces') });
+  chat = new ChatService({ store, bus, orchestrator, agents, attachments, accounts, work });
   context.chat = chat;
   runner.on('event', (ev) => chat.onAgentEvent(ev));
 
-  const handlers = registerIpc({ getWindow: () => win, store, permissions, chat, agents, context, extensions, attachments, accounts, bus, remote: () => remote });
+  const handlers = registerIpc({ getWindow: () => win, store, permissions, chat, agents, context, extensions, attachments, accounts, bus, work, remote: () => remote });
   remote = new RemoteServer({ store, handlers, distDir: path.join(__dirname, '..', 'dist'), onChange: () => bus.send('remote:changed', { clients: remote.clients.size }) });
   bus.listen((ch, payload) => remote.broadcast(ch, payload));
   if (remote.prefs.enabled) remote.start().catch(() => {});
@@ -196,4 +199,11 @@ app.on('window-all-closed', () => {
   remote?.stop();
   store?.flush();
   if (process.platform !== 'darwin') app.quit();
+});
+let finishingJobs=false;
+app.on('before-quit', (event) => {
+  if(work?.processes.size && !finishingJobs){
+    event.preventDefault();finishingJobs=true;
+    work.shutdown().finally(()=>{store?.flush();app.quit();});
+  }
 });

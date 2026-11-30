@@ -39,6 +39,7 @@ pnpm-debug.log*
 
 # SuperCha machine-specific MCP configuration and generated cache
 /.supercha/cache/
+/.supercha/runs/
 /.supercha/mcp.json
 /.supercha/runtime-mcp.json
 

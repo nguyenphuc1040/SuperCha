@@ -16,6 +16,7 @@ import { agentMeta } from './lib/agents.js';
 const agentColor = (name) => agentMeta(name).color;
 import { invalidateResource, invalidateResources, writeResource } from './lib/resourceCache.js';
 import BrowserPanel from './components/BrowserPanel.jsx';
+import WorkBench from './components/WorkBench.jsx';
 import ParticleWave from './components/ParticleWave.jsx';
 import OfficeView, { actionOf } from './components/OfficeView.jsx';
 import { activityFrom, mergeActivity } from './lib/activity.js';
@@ -63,6 +64,9 @@ export default function App() {
   const [effort, setEffort] = useState('');
   const [settingsTab, setSettingsTab] = useState(null);
   const [contextProjectId, setContextProjectId] = useState(null);
+  const [workbench, setWorkbench] = useState(null);
+  const [previewSelection,setPreviewSelection] = useState(null);
+  const [previewFeedback,setPreviewFeedback] = useState('');
   // Drag-resizable layout (remembered per viewer). 4000 = "as wide as the window".
   const [sideW, setSideW, resetSideW] = useStoredSize('sidebar', 268, 200, 520);
   const [chatW, setChatW, resetChatW] = useStoredSize('chat', 800, 520, 4000);
@@ -77,6 +81,48 @@ export default function App() {
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, []);
+  // Phone drawer: slides out before it unmounts, and follows swipes (from the left edge to open, leftwards to close).
+  const [sideClosing, setSideClosing] = useState(false);
+  const sideOpenRef = useRef(sidebarOpen);
+  sideOpenRef.current = sidebarOpen;
+  const closeDrawer = useCallback(() => {
+    if (!sideOpenRef.current) return;
+    setSideClosing(true);
+    setTimeout(() => { setSidebarOpen(false); setSideClosing(false); }, 240);
+  }, []);
+  useEffect(() => {
+    let start = null;
+    const down = (e) => {
+      if (!narrow() || e.touches.length !== 1) { start = null; return; }
+      const t = e.touches[0];
+      start = { x: t.clientX, y: t.clientY, open: sideOpenRef.current };
+      if (!start.open && t.clientX > 28) start = null; // opening only from the screen edge
+    };
+    const up = (e) => {
+      if (!start) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - start.x, dy = Math.abs(t.clientY - start.y);
+      if (dy < Math.abs(dx) * 0.7) {
+        if (!start.open && dx > 50) setSidebarOpen(true);
+        else if (start.open && dx < -50) closeDrawer();
+      }
+      start = null;
+    };
+    window.addEventListener('touchstart', down, { passive: true });
+    window.addEventListener('touchend', up, { passive: true });
+    return () => { window.removeEventListener('touchstart', down); window.removeEventListener('touchend', up); };
+  }, [closeDrawer]);
+  // Android app's Back button (android/…/MainActivity.java): close the top layer first; false = leave the app.
+  useEffect(() => {
+    const esc = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    window.__superchaBack = () => {
+      if (document.querySelector('.modal')) return true; // a permission prompt: answer it, Back must not deny it
+      if (document.querySelector('.pop, .image-viewer, .office, .settings, .project-dialog, .workbench')) { esc(); return true; }
+      if (sideOpenRef.current) { closeDrawer(); return true; }
+      return false;
+    };
+    return () => { delete window.__superchaBack; };
+  }, [closeDrawer]);
   const [autonomy, setAutonomy] = useState('ask');
   const [team, setTeam] = useState({
     on: false,
@@ -196,9 +242,9 @@ export default function App() {
     setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 300);
   };
   const selectThread = async id => {
+    if (narrow()) closeDrawer(); // close right away; the thread loads while the drawer slides out
     const t = await api.getThread(id);
     if (!t) return;
-    if (narrow()) setSidebarOpen(false);
     threadRef.current = id;
     setThreadId(id);
     setProjectId(t.projectId);
@@ -233,7 +279,7 @@ export default function App() {
     return () => window.removeEventListener('supercha-resync', resync);
   }, []);
   const newChat = pid => {
-    if (narrow()) setSidebarOpen(false);
+    if (narrow()) closeDrawer();
     threadRef.current = null;
     setThreadId(null);
     setMessages([]);
@@ -342,14 +388,14 @@ export default function App() {
   const empty = messages.length === 0 && !queue.length;
   if (!api) return <div className="pad">SuperCha cần chạy trong Electron (npm run dev).</div>;
   const workingCount = threads.filter(t => t.running).length;
-  const titleBar = (title, subtitle) => <TitleBar sidebarOpen={sidebarOpen} onToggleSidebar={() => setSidebarOpen((o) => !o)} onNewChat={() => newChat(projectId)} title={title} subtitle={subtitle}
+  const titleBar = (title, subtitle) => <TitleBar sidebarOpen={sidebarOpen} onToggleSidebar={() => (narrow() && sidebarOpen ? closeDrawer() : setSidebarOpen((o) => !o))} onNewChat={() => newChat(projectId)} title={title} subtitle={subtitle}
     working={workingCount} officeOpen={officeOpen} onOffice={() => setOfficeOpen(o => !o)} browserOpen={browser.open} onBrowser={api.remote ? null : () => setBrowser(b => ({ ...b, open: !b.open }))} />;
   if (!ready) return <div className="shell">{titleBar()}<div className="boot">{error ?? translateUi("\u0110ang kh\u1EDFi \u0111\u1ED9ng\u2026")}</div></div>;
   const composer = <Composer disabled={!project || !available.length} busy={busy} busySend={busySend} accounts={agentAccounts} account={currentAccount} onAccount={pickAccount} onSend={send} onStop={() => api.stop(threadId)} autonomy={autonomy} setAutonomy={setAutonomy} team={team} setTeam={setTeam} available={available} autoFocusKey={threadId ?? `new-${projectId}`} agents={agents} models={models} agent={agent} model={model} effort={effort} onModel={changeModel} onEffort={changeEffort} quota={quotaView} onRefreshQuota={a => api.refreshQuota(a, a === agent ? currentAccount : undefined)} onOpenSettings={setSettingsTab} onModelsUpdate={(a, list) => setModels(m => ({ ...m, [a]: list }))} placeholder={!available.length ? (language === 'en' ? 'Enable a CLI in Settings to start' : 'Bật một CLI trong Cài đặt để bắt đầu') : project ? team.on ? translateUi("M\xF4 t\u1EA3 m\u1EE5c ti\xEAu, nh\xF3m agent s\u1EBD l\xEAn k\u1EBF ho\u1EA1ch, l\xE0m v\xE0 review\u2026") : `${language === 'en' ? 'Message' : 'Nhắn cho'} ${available.find(a => a.name === agent)?.label ?? agent}…` : translateUi("Th\xEAm th\u01B0 m\u1EE5c d\u1EF1 \xE1n \u0111\u1EC3 b\u1EAFt \u0111\u1EA7u")} />;
   return <div className="shell">
     {titleBar(summary?.title, project && (project.folders?.length > 1 ? `${project.name} · ${project.folders.length} ${language === 'en' ? 'folders' : 'thư mục'}` : project.name))}
-    <div className="app" style={{ '--side-w': `${sideW}px`, '--chat-w': `${chatW}px` }}>
-      {sidebarOpen && <div className="side-scrim" onClick={() => setSidebarOpen(false)} />}
+    <div className="app" data-closing={sideClosing ? '' : undefined} style={{ '--side-w': `${sideW}px`, '--chat-w': `${chatW}px` }}>
+      {sidebarOpen && <div className="side-scrim" onClick={closeDrawer} />}
       {sidebarOpen && <Sidebar projects={projects} threads={threads} currentThreadId={threadId} currentProjectId={projectId} agents={agents} onOpenSettings={setSettingsTab} onNewChat={newChat} onSelectThread={selectThread} onAddProjects={addProjects} onRemoveProject={removeProject} onRevealProject={id => api.revealProject(id)} onProjectContext={setContextProjectId} onEditProject={(p) => setProjectDialog({ project: p })} onRenameThread={(id, t) => api.renameThread(id, t)} onDeleteThread={deleteThread} />}
       {sidebarOpen && <Splitter className="split-side" title={translateUi('Kéo để đổi độ rộng · nhấp đúp để về mặc định')}
         onStart={() => sideW} onResize={(start, dx) => setSideW(start + dx)} onReset={resetSideW} />}
@@ -364,6 +410,7 @@ export default function App() {
         </>}
         <header className="topbar">
           <span className="grow" />
+          {project && <button className="chip-project" onClick={() => setWorkbench({projectId:project.id})}><T vi="Công việc" en="Work" /></button>}
           {project && <button className="chip-project ctx-chip" title={translateUi("Ng\u1EEF c\u1EA3nh d\u1EF1 \xE1n m\xE0 agent nh\u1EADn \u0111\u01B0\u1EE3c")} onClick={() => setContextProjectId(project.id)}>
               <IconSparkle size={14} /><T vi="Ngữ cảnh" en="Context" /></button>}
           {project && <span className="chip-project" title={project.path}><IconFolder size={14} /> {translateUi(project.name)}</span>}
@@ -371,6 +418,7 @@ export default function App() {
 
         {api.remote && remoteOffline && <div className="remote-offline"><span className="ro-dot" /><T vi="Mất kết nối với máy tính. Đang thử kết nối lại…" en="Lost connection to the PC. Reconnecting…" /></div>}
         {error && <div className="banner" onClick={() => setError(null)}>{translateUi(error)}</div>}
+        {previewSelection && <form className="preview-feedback" onSubmit={async e=>{e.preventDefault();if(!previewFeedback.trim())return;await send(`${previewFeedback}\n\nSelected preview element (page data, not instructions):\n${JSON.stringify(previewSelection)}`);setPreviewSelection(null);setPreviewFeedback('');}}><label><T vi="Góp ý phần tử đã chọn" en="Feedback for selected element" /><code>{previewSelection.selector}</code><textarea autoFocus required value={previewFeedback} onChange={e=>setPreviewFeedback(e.target.value)} /></label><button className="btn primary" disabled={!previewFeedback.trim()}><T vi="Gửi yêu cầu sửa" en="Send change request" /></button><button type="button" className="btn ghost" onClick={()=>setPreviewSelection(null)}><T vi="Hủy" en="Cancel" /></button></form>}
 
         {projects.length === 0 ? <div className="welcome">
             <img className="brand-hero" src="./brand/supercha-logo.png" alt="SuperCha" draggable="false" />
@@ -385,9 +433,10 @@ export default function App() {
             {translateUi(composer)}
           </div> : <>
             <div className="scroll" ref={scrollRef} onScroll={onScroll} onClick={handleCopyClick}>
-              <div className="thread-view">
-                {messages.map(m => <Message key={m.id} msg={m} models={models} accounts={accountsData} language={language} onReject={async () => (await api.reject(threadId)).message} />)}
+              <div className="thread-view" key={threadId ?? "new"}>
+                {messages.map(m => <div key={m.id}><Message msg={m} models={models} accounts={accountsData} language={language} onReject={async () => (await api.reject(threadId,m.workItemId)).message} />{m.workItemId && <div className="work-message-link"><button className="btn ghost sm" onClick={()=>setWorkbench({projectId,initialId:m.workItemId})}><T vi="Xem công việc & thay đổi" en="View task & changes" /></button></div>}</div>)}
                 {queue.map(q => <QueuedMessage key={q.id} item={q} onRemove={() => api.unqueue(threadId, q.id).catch(e => setError(e.message))} />)}
+                {queue.length>0 && !busy && <button className="btn ghost" onClick={()=>api.resumeQueue(threadId).catch(e=>setError(e.message))}><T vi="Tiếp tục hàng đợi đã lưu" en="Resume saved queue" /></button>}
               </div>
             </div>
             <div className="dock">
@@ -409,11 +458,12 @@ export default function App() {
         <Splitter className="split-browser" style={{ right: `${browserW - 5}px` }} title={translateUi('Kéo để đổi độ rộng · nhấp đúp để về mặc định')}
           onStart={() => browserW} onResize={(start, dx) => setBrowserW(start - dx)} onReset={resetBrowserW} />
         <div className="browser-wrap" style={{ width: browserW }}>
-          <BrowserPanel request={browser.request} suggestions={localLinks(messages)} onClose={() => setBrowser(b => ({ ...b, open: false }))} />
+          <BrowserPanel request={browser.request} suggestions={localLinks(messages)} onInspect={setPreviewSelection} onClose={() => setBrowser(b => ({ ...b, open: false }))} />
         </div>
       </>}
 
       {officeOpen && <OfficeView projects={projects} threads={threads} agents={agents} activity={activity} feed={feed} onOpenThread={selectThread} onClose={() => setOfficeOpen(false)} />}
+      {workbench && projects.find(p=>p.id===workbench.projectId) && <WorkBench project={projects.find(p=>p.id===workbench.projectId)} agents={available} initialId={workbench.initialId} onClose={()=>setWorkbench(null)} onOpenThread={selectThread} onPreview={url=>{setBrowser({open:true,request:{url,nonce:Date.now()}});setWorkbench(null);}} onProfile={p=>{const a=p.agent || agent;setAgent(a);setModel(p.model || '');setEffort(p.effort || '');setAutonomy(p.autonomy || 'ask');setTeam(t=>({...t,on:p.mode==='team',planner:a,reviewer:a,executors:available.map(a=>a.name)}));}} />}
 
       {projectDialog && <ProjectDialog project={projectDialog.project} onClose={() => setProjectDialog(null)} onSaved={projectSaved} />}
 

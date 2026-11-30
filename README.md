@@ -53,15 +53,37 @@ Tạo `.supercha/agents.json`:
 ```
 Không có `{prompt}` thì prompt được gửi qua stdin.
 
-### Pipeline
-1. Planner (mặc định Claude) viết `.supercha/PLAN.md` dạng checklist `- [ ] task`.
-2. App tách từng task, chia vòng tròn cho các executor, chạy song song (tối đa 2 cùng lúc).
-3. Reviewer kiểm tra `git diff`, ghi `REVIEW.md` với `VERDICT: APPROVE` / `CHANGES NEEDED`.
-4. Bạn bấm **Accept**, hoặc **Reject** (`git stash -u`, khôi phục được bằng `git stash pop`).
+### Pipeline và Công việc
+1. Planner tạo kế hoạch JSON trong `.supercha/runs/<id>/`: mỗi task có ID, phạm vi file, điều kiện đạt và các task phụ thuộc.
+2. App chạy tối đa 2 task đồng thời theo mặc định (giới hạn 4), chờ phụ thuộc và chạy tuần tự các task trùng phạm vi file hoặc chưa xác định file.
+3. Lệnh kiểm tra của dự án (nếu cấu hình) chạy trước review. Kết quả lệnh, mã thoát và nhật ký do ứng dụng ghi lại, tách khỏi lời báo cáo của agent.
+4. Reviewer ghi báo cáo riêng cho từng lần thử. Planner/reviewer lỗi hoặc verdict không hợp lệ không được công nhận thành công. Trạng thái phân biệt hoàn thành, cần sửa, lỗi và bị ngắt.
+5. **Công việc → Xem thay đổi**: chọn file, xem diff một/hai cột, bấm dòng để góp ý, gửi góp ý cho agent sửa, hoặc lưu mốc để xem phần thay đổi từ lần review trước.
+6. **Tiếp tục / chạy lại phần lỗi** giữ các task đã xong, chỉ thử lại phần chưa xong. Nếu reviewer yêu cầu sửa hoặc lệnh kiểm tra thất bại, agent nhận các phát hiện/nhật ký để sửa trước khi kiểm tra và review lại. Mỗi lượt có checkpoint riêng; lịch sử và hàng đợi được lưu khi đóng app. Hàng đợi đã khôi phục chờ người dùng bấm tiếp tục.
+
+### Bản làm việc riêng
+Trong **Công việc → Thiết lập**, chọn **Bản riêng bằng Git** để mỗi lượt có nhánh và Git worktree riêng cho từng repository. Bản riêng bắt đầu từ commit hiện tại, không mang theo thay đổi chưa commit. Các thư mục con thuộc cùng repository dùng chung một worktree. Mặc định vẫn là làm trực tiếp để tương thích với dự án không dùng Git và môi trường đang mở.
+
+- **Nhận thay đổi vào dự án** kiểm tra patch của tất cả repository trước khi ghi. Giữ nguyên Git index của thư mục gốc và chặn xung đột với thay đổi hiện có. Nếu lỗi phát sinh giữa lúc ghi nhiều repository, các repository đã nhận được ghi lại để lần thử tiếp theo không áp dụng lặp.
+- **Cất bản riêng** giữ nguyên thư mục gốc và giữ bản làm việc để có thể kiểm tra lại. App không tự xóa worktree hoặc stash toàn bộ dự án.
+- Lượt làm trực tiếp được so với snapshot lúc bắt đầu; app không tự hoàn tác vì không thể xác định an toàn quyền sở hữu các thay đổi tiếp theo. Hai agent không được chạy đồng thời trong cùng thư mục làm trực tiếp qua SuperCha.
+- Mục **Chạy & Git** có trạng thái repository, commit, push, PR nháp (cần `gh` đã đăng nhập), cập nhật từ nhánh đang mở ở thư mục gốc, và tiếp tục/hủy thao tác khi gặp conflict. Các thao tác chạy khi người dùng bấm nút; app không tự push hoặc tạo PR.
+
+### Lệnh dự án và cấu hình giao việc
+**Công việc → Thiết lập** lưu lệnh chuẩn bị, chạy ứng dụng, kiểm tra và dọn tiến trình. Lệnh chuẩn bị chạy khi tạo công việc mới; lệnh kiểm tra chạy trước review nhóm agent. Có thể chạy/dừng từng lệnh và xem nhật ký trong **Chạy & Git**. Lệnh chạy app tự nhận URL localhost để mở preview. Các tiến trình do app tạo được dừng khi đóng app; lệnh khác ngoài dev có giới hạn 10 phút. Lệnh dùng shell của hệ điều hành (`cmd.exe` trên Windows); dùng `&&` để nối bước cần thành công trước bước sau.
+
+Cấu hình giao việc dùng lại lưu agent, model, mức suy nghĩ, quyền và chế độ một agent/nhóm. Có sẵn **Sửa nhanh** và **Triển khai có review**. Bảng công việc hỗ trợ thêm việc, tìm kiếm, giao việc và mở chat liên quan. Khi không chọn agent cụ thể, router xét ý định, CLI đã bật/đã cài, hạn mức đã biết và số lượt đang chạy; không gọi thêm model để phân công.
+
+Browser đã có nút chọn phần tử: bấm phần tử trong trang, mô tả điều cần sửa và gửi selector, văn bản cùng vị trí cho agent. Không yêu cầu trang cung cấp React source mapping; nếu trang có `data-source` thì thông tin đó được gửi kèm.
 
 ## Giới hạn hiện tại
-- Router là bộ lọc từ khóa, chưa dùng model nhỏ.
-- Các executor chạy song song trên cùng một thư mục; planner được yêu cầu chia task không đụng chung file, nhưng không có worktree riêng.
+- Router dùng luật và tình trạng CLI, chưa đo chất lượng lựa chọn bằng benchmark.
+- Các executor trong cùng một công việc dùng chung bản làm việc và được xếp lịch theo phạm vi file khai báo. Phạm vi là kế hoạch, không phải giới hạn ghi file do hệ điều hành cưỡng chế.
+- Worktree tách file và nhánh, không tự tách cơ sở dữ liệu, cổng mạng hoặc cache công cụ. Cần cấu hình lệnh chuẩn bị/chạy phù hợp, nhất là với dự án Unity lớn.
+- PR, push và tình huống xung đột phụ thuộc Git/`gh`, quyền tài khoản và trạng thái repository. Diff văn bản lớn bị giới hạn hiển thị; file nhị phân hiển thị thông tin thay đổi.
+- Chưa có đồng bộ bảng công việc nhiều người hoặc dịch vụ cloud. Điều khiển từ điện thoại dùng kết nối remote đã có của SuperCha.
+
+Kiểm tra workflow: `npm test`, `npm run desktop:workflow`. Kiểm tra với CLI thật (tốn quota, dùng repository tạm riêng): `node test/e2e-workflow.cjs codex` hoặc `claude`, có thể thêm model ở tham số cuối.
 
 ## Cài đặt bổ sung
 

@@ -19,9 +19,11 @@ const CALLS = new Set([
   'chat:send', 'chat:stop', 'chat:unqueue', 'chat:reject',
   'models:list', 'quota:refresh', 'cli:status', 'accounts:list', 'accounts:setActive',
   'permission:decide', 'policy:set', 'image:read', 'attach:saveData', 'context:get', 'extensions:get',
+  'work:list','work:get','work:changes','work:diff','work:comment','work:reviewed','work:apply','work:discard','work:retry',
+  'work:settings','work:saveSettings','work:draft','work:start','work:resumeQueue','work:git','work:gitAction','work:job','work:stopJob',
 ]);
 // What a phone hears.
-const EVENTS = new Set(['thread:message', 'threads:changed', 'quota', 'permission:request', 'permission:cancelled', 'cli:task']);
+const EVENTS = new Set(['thread:message', 'threads:changed', 'quota', 'permission:request', 'permission:cancelled', 'cli:task','work:changed']);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',

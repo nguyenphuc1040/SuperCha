@@ -219,10 +219,11 @@ function PipelineMessage({
           </div>
           {msg.error && <div className="err-box">{translateUi(msg.error)}</div>}
           {msg.status === 'stopped' && <div className="muted"><T vi="Đã dừng nhóm agent." en="Agent team stopped." /></div>}
-          {msg.status === 'done' && <div className={`verdict ${msg.approved ? 'ok' : 'warn'}`}>
+          {['done','needs_changes','failed'].includes(msg.status) && <div className={`verdict ${msg.approved ? 'ok' : 'warn'}`}>
               <b>{msg.approved ? translateUi("Reviewer \u0111\xE3 duy\u1EC7t c\xE1c thay \u0111\u1ED5i.") : translateUi("Reviewer y\xEAu c\u1EA7u s\u1EEDa th\xEAm.")}</b>
               {msg.review && <Markdown text={msg.review.slice(0, 3000)} />}
-              {msg.isGit && (rejected ? <div className="muted">{translateUi(rejected)}</div> : <button className="btn ghost" onClick={async () => setRejected(await onReject())}><T vi="Hoàn tác thay đổi (git stash)" en="Undo changes (git stash)" /></button>)}
+              {msg.verification && <p><T vi="Kiểm tra từ ứng dụng: " en="App checks: " />{msg.verification.status === 'passed' ? <T vi="Đạt" en="Passed" /> : msg.verification.status === 'unverified' ? <T vi="Chưa kiểm chứng" en="Unverified" /> : <T vi="Chưa đạt" en="Failed" />}</p>}
+              {msg.isGit && msg.workItemId && msg.workspaceMode==='isolated' && (rejected ? <div className="muted">{translateUi(rejected)}</div> : <button className="btn ghost" onClick={async () => {try {setRejected(await onReject());}catch(e){setRejected(e.message);}}}><T vi="Cất bản làm việc riêng" en="Archive isolated workspace" /></button>)}
             </div>}
         </div>
         {msg.status !== 'running' && <div className="msg-foot"><ReplyTime msg={msg} /></div>}

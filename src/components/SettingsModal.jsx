@@ -1,5 +1,5 @@
 import { T, t as translateUi } from "../lib/i18n.jsx";
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import AgentAvatar from './AgentAvatar.jsx';
 import { IconRefresh, IconShield, IconGauge, IconTool, IconExternal } from './Icons.jsx';
 import { UsageBars } from './ComposerControls.jsx';
@@ -97,6 +97,22 @@ function RemoteSettings({ en }) {
   </>;
 }
 
+/** Android app only: the computers saved in the app (MainActivity.java), switch with one tap. */
+function PhoneComputers() {
+  const list = useMemo(() => { try { return JSON.parse(window.SuperChaAndroid.computers?.() ?? '[]'); } catch { return []; } }, []);
+  return <>
+    <h3 className="set-h3"><T vi="Máy tính" en="Computers" /></h3>
+    <div className="pc-list">
+      {list.map((c) => <button key={c.base} className={`pc-item ${c.current ? 'on' : ''}`} disabled={c.current} onClick={() => window.SuperChaAndroid.switchComputer(c.base)}>
+        <span className="pc-dot" />
+        <span className="pc-info"><b>{c.name}</b><small>{c.base.replace(/\/$/, '')}</small></span>
+        {c.current && <span className="pc-on"><T vi="Đang dùng" en="In use" /></span>}
+      </button>)}
+      <button className="btn ghost sm pc-add" onClick={() => window.SuperChaAndroid.changeComputer()}><T vi="Thêm / quản lý máy tính…" en="Add / manage computers…" /></button>
+    </div>
+  </>;
+}
+
 /** Phone remote only: how large the whole app is drawn on this phone. */
 function PhoneZoom() {
   const [z, setZ] = useState(getZoom);
@@ -139,9 +155,7 @@ function AppearanceSettings({ look, onLook, en }) {
   return <>
     <h2><T vi="Giao diện" en="Appearance" /></h2>
     {window.supercha?.remote && <PhoneZoom />}
-    {window.SuperChaAndroid && <div className="remote-row">
-      <button className="btn ghost sm" onClick={() => window.SuperChaAndroid.changeComputer()}><T vi="Đổi máy tính / ghép nối lại" en="Switch computer / pair again" /></button>
-    </div>}
+    {window.SuperChaAndroid && <PhoneComputers />}
     <h3 className="set-h3"><T vi="Chủ đề màu" en="Theme" /></h3>
     <div className="theme-grid">
       {options.map(([id, label, t]) => {
@@ -461,6 +475,10 @@ export default function SettingsModal({
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
   }, []);
+  // Phones: the tabs are one sideways strip, so bring the open tab into view.
+  useEffect(() => {
+    document.querySelector('.settings-nav .nav-item.on')?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+  }, [tab]);
   const refresh = async (name, agentName = name, account) => {
     setBusy(b => ({
       ...b,

@@ -3,8 +3,10 @@
 // every call says which folder (cwd) and which agent session to use.
 const path = require('node:path');
 const fsp = require('node:fs/promises');
+const fs = require('node:fs');
+const { parseTasks, overlaps } = require('../core/plan.cjs');
+const { git } = require('../core/git.cjs');
 const { createHash, randomUUID } = require('node:crypto');
-const { execFile } = require('node:child_process');
 const { adaptersFor } = require('../agents/index.cjs');
 const ws = require('../core/workspace.cjs');
 const { writeContextFile } = require('../core/context.cjs');
@@ -26,14 +28,11 @@ const ROUTES = [
 ];
 
 /** Cheap keyword router; falls back to the first available agent. */
-function route(prompt, available) {
-  for (const r of ROUTES) if (available.includes(r.agent) && r.re.test(prompt)) return r.agent;
-  return available[0];
-}
-
-function git(cwd, args) {
-  return new Promise((resolve) => execFile('git', args, { cwd, maxBuffer: 20 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) =>
-    resolve({ ok: !err, stdout: stdout ?? '', stderr: stderr ?? (err?.message || '') })));
+function route(prompt, available, { preferred, unavailable = [], load = {} } = {}) {
+  const ready = available.filter(a => !unavailable.includes(a));
+  if (ready.includes(preferred)) return preferred;
+  const matching = ROUTES.filter(r => ready.includes(r.agent) && r.re.test(prompt)).map(r => r.agent);
+  return (matching.length ? matching : ready).slice().sort((a,b)=>(load[a]||0)-(load[b]||0))[0];
 }
 
 class Orchestrator {
@@ -97,7 +96,7 @@ class Orchestrator {
    *   attachments: [{ path, kind: 'image'|'file', mime, name }] (validated by core/attachments.cjs)
    * Resolves with { ok, code, text, sessionId }.
    */
-  async runAgent(agentName, prompt, { cwd, extraDirs = [], attachments = [], autonomy = 'ask', model = '', effort = '', sessionId = null, knownContextVersion = null, meta = {}, runId = randomUUID(), context = true, workGuide = true, account = null } = {}) {
+  async runAgent(agentName, prompt, { cwd, contextRoot = cwd, extraDirs = [], attachments = [], autonomy = 'ask', model = '', effort = '', sessionId = null, knownContextVersion = null, meta = {}, runId = randomUUID(), context = true, workGuide = true, account = null } = {}) {
     if (!this.isAgentEnabled(agentName)) throw new Error('CLI disabled in Settings: ' + agentName);
     if (!cwd) throw new Error('No project folder');
     const adapter = (await adaptersFor(cwd))[agentName];
@@ -117,7 +116,7 @@ class Orchestrator {
     };
     let contextText = null;
     if (context) {
-      try { contextText = await this.contextFor(cwd, agentName, extraDirs); } catch { /* run without context rather than fail */ }
+      try { contextText = await this.contextFor(contextRoot, agentName, extraDirs); } catch { /* run without context rather than fail */ }
     }
     // Discover enabled skills by compact metadata; load full instructions only as needed.
     const skills = this.extensions?.prepareContext ? await this.extensions.prepareContext(cwd) : this.extensions?.context();
@@ -131,6 +130,7 @@ class Orchestrator {
     prompt = await this.applyContext(agentName, adapter, ctx, prompt, contextText);
     prompt = this.applyAttachments(adapter, ctx, prompt, attachments);
     if (meta.pipelineId) this.pipelines.get(meta.pipelineId)?.runIds.add(runId);
+    if (meta.pipelineId && this.pipelines.get(meta.pipelineId)?.cancelled) return {ok:false,text:'Cancelled'};
     this.permissions.runAutonomy.set(runId, autonomy);
     try {
       if (!this.isAgentEnabled(agentName)) throw new Error('CLI disabled in Settings: ' + agentName);
@@ -164,76 +164,122 @@ class Orchestrator {
   async runPipeline(goal, opts, step) {
     const id = opts.id ?? randomUUID();
     const cwd = opts.cwd;
-    const state = { cancelled: false, runIds: new Set() };
+    const state = { cancelled: false, runIds: new Set(), promises: new Set() };
     this.pipelines.set(id, state);
     const meta = (stage, task) => ({ pipelineId: id, stage, task });
     const model = (agent) => opts.models?.[agent] ?? '';
     const executors = opts.executors?.length ? opts.executors : [opts.planner];
-    const concurrency = Math.max(1, opts.concurrency ?? 2);
-
+    const concurrency = Math.min(4, Math.max(1, Number(opts.concurrency) || 2));
+    const artifacts = opts.artifacts || path.join(ws.paths(cwd).dir, 'runs', id);
+    const checkpoint = path.join(artifacts, 'checkpoint.json');
+    let saved = { id, goal, tasks: [], results: [], attempt: 0 };
+    const persist = () => {
+      fs.mkdirSync(artifacts, { recursive: true });
+      fs.writeFileSync(checkpoint + '.tmp', JSON.stringify(saved, null, 2));
+      fs.renameSync(checkpoint + '.tmp', checkpoint);
+    };
+    const run = (agent, prompt, stage, task) => this.runAgent(agent, prompt, {
+      cwd, contextRoot: opts.contextRoot, extraDirs: opts.extraDirs, autonomy: opts.autonomy ?? 'ask',
+      model: model(agent), effort: opts.efforts?.[agent] || '', account: opts.accounts?.[agent],
+      attachments: stage === 'plan' ? opts.attachments : [], meta: meta(stage, task),
+    });
     try {
       await ws.ensure(cwd);
-      const p = ws.paths(cwd);
+      await fsp.mkdir(artifacts, { recursive: true });
+      if (opts.resume) {
+        try {saved = JSON.parse(await fsp.readFile(checkpoint, 'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}
+        if (saved.id !== id || saved.goal !== goal) throw new Error('Checkpoint không thuộc tác vụ này');
+        // Completed tasks stay completed. Failed/running/blocked work is eligible again.
+        saved.tasks.forEach(t => { if (t.status !== 'done') t.status = 'pending'; });
+      }
+      saved.attempt++; persist();
       const isGit = (await git(cwd, ['rev-parse', '--is-inside-work-tree'])).ok;
       step('start', { goal, isGit, planner: opts.planner, executors, reviewer: opts.reviewer });
-
-      // 1. Plan
-      step('plan', { status: 'running' });
-      const planPrompt = `You are the planner in a multi-agent team. Study this codebase and write an implementation plan for the goal below.
-
-GOAL:
-${goal}
-
-Write the plan to .supercha/PLAN.md (overwrite it). Format: a short context section, then a checklist where every task is one line "- [ ] <task title>" followed by indented lines with the exact files to touch and acceptance criteria. Make tasks independent of each other so different agents can do them in parallel without editing the same files. Keep it to at most 8 tasks. Do not implement anything yourself.`;
-      const planRun = await this.runAgent(opts.planner, planPrompt, { cwd, extraDirs: opts.extraDirs, autonomy:'edits', model: model(opts.planner), attachments: opts.attachments, meta: meta('plan') });
-      if (state.cancelled) return step('cancelled');
-      let planMd = '';
-      try { planMd = await fsp.readFile(p.plan, 'utf8'); } catch { planMd = planRun.text; }
-      const tasks = ws.parsePlan(planMd);
-      step('plan', { status: planRun.ok ? 'done' : 'failed', tasks });
-      if (!tasks.length) return step('error', { message: 'Planner không tạo được task nào trong .supercha/PLAN.md' });
-
-      // 2. Execute in parallel (bounded), round-robin across executors.
+      const planFile = path.join(artifacts, 'plan.json');
+      if (!saved.tasks.length) {
+        step('plan', { status: 'running' });
+        // A fresh attempt has a fresh path; a failed planner never reuses an older report.
+        const output = path.join(artifacts, `plan-${saved.attempt}.json`);
+        const planRun = await run(opts.planner, `You are the planner. Study this codebase. Do not implement the goal.\nGOAL:\n${goal}\nWrite JSON to ${JSON.stringify(output)} with this schema:\n{"tasks":[{"id":"task-1","title":"...","files":["src/file.js"],"dependsOn":[],"acceptance":"specific acceptance criteria"}]}\nUse at most 8 tasks. List exact file scopes. Use dependsOn IDs when work needs an earlier task. Include test work as appropriate. Unknown file scopes will be serialized.`, 'plan');
+        if (state.cancelled) return step('cancelled');
+        if (!planRun.ok) throw new Error('Planner thất bại; chưa chạy phần triển khai.');
+        let planText = planRun.text || '';
+        try { planText = await fsp.readFile(output, 'utf8'); } catch { /* parse this run's output only */ }
+        saved.tasks = parseTasks(planText); saved.results = []; persist();
+        await fsp.writeFile(planFile, JSON.stringify({ tasks: saved.tasks }, null, 2));
+      }
+      const tasks = saved.tasks;
+      step('plan', { status: 'done', tasks });
       step('execute', { status: 'running' });
-      const results = new Array(tasks.length);
-      let next = 0;
-      const worker = async () => {
-        while (!state.cancelled && next < tasks.length) {
-          const i = next++;
-          const t = tasks[i];
-          const agent = executors[i % executors.length];
-          step('task', { index: i, agent, status: 'running' });
-          const prompt = `You are an implementer on a multi-agent team. The overall plan is in .supercha/PLAN.md. Do ONLY this task, touch only the files it names, and run any relevant tests:
-
-TASK ${i + 1}: ${t.title}
-${t.detail}
-When done, reply with a short summary of what you changed.`;
-          const r = await this.runAgent(agent, prompt, { cwd, extraDirs: opts.extraDirs, autonomy:opts.autonomy ?? 'edits', model: model(agent), meta: meta('execute', i) });
-          results[i] = { ...t, agent, ok: r.ok, summary: r.text };
-          step('task', { index: i, agent, status: r.ok ? 'done' : 'failed' });
-        }
+      const active = new Map();
+      const launch = (t, i) => {
+        const agent = executors[i % executors.length];
+        t.status = 'running'; t.agent = agent; persist(); step('task', { index: i, agent, status: 'running' });
+        const promise = (async () => {
+          let result;
+          try {
+            result = await run(agent, `You are an implementer. Overall plan: ${planFile}\nGOAL: ${goal}\nTASK: ${t.title}\nFile scope: ${JSON.stringify(t.files)}\nAcceptance criteria: ${t.detail}\nImplement only this task. Other agents may be running. Do not edit .supercha orchestration artifacts. Run relevant checks and distinguish actual results from assumptions. Finish with a short summary.`, 'execute', i);
+          } catch (e) { result = { ok: false, text: e.message }; }
+          t.status = state.cancelled ? 'stopped' : result.ok ? 'done' : 'failed';
+          saved.results[i] = { title: t.title, agent, ok: result.ok, summary: String(result.text || '').slice(-12000) };
+          persist(); step('task', { index: i, agent, status: t.status });
+        })().finally(() => {active.delete(i);state.promises.delete(promise);});
+        active.set(i, { task: t, promise });
+        state.promises.add(promise);
       };
-      await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, worker));
+      while (!state.cancelled && (tasks.some(t => t.status === 'pending') || active.size)) {
+        const pendingBefore=tasks.filter(t=>t.status==='pending').length;
+        for (const [i,t] of tasks.entries()) {
+          if (state.cancelled || active.size >= concurrency) break;
+          if (t.status !== 'pending') continue;
+          const dependencies = t.dependsOn.map(id => tasks.find(x => x.id === id));
+          if (dependencies.some(d => ['failed','blocked','stopped'].includes(d.status))) {
+            t.status = 'blocked'; persist(); step('task', { index: i, status: 'blocked' }); continue;
+          }
+          if (dependencies.some(d => d.status !== 'done') || [...active.values()].some(a => overlaps(t,a.task))) continue;
+          launch(t,i);
+        }
+        if (active.size) await Promise.race([...active.values()].map(a => a.promise));
+        else if (tasks.some(t => t.status === 'pending') && tasks.filter(t=>t.status==='pending').length===pendingBefore) throw new Error('Không thể xếp lịch các tác vụ còn lại.');
+      }
+      await Promise.all([...active.values()].map(a=>a.promise));
       if (state.cancelled) return step('cancelled');
-      step('execute', { status: 'done' });
-
-      // 3. Cross-review
+      if (opts.feedback) {
+        const repaired = await run(executors[0], `Address these user review comments in the current working files. Inspect the actual code; keep unrelated changes.\n${opts.feedback}\nRun relevant checks and summarize the fixes.`, 'feedback');
+        if (!repaired.ok) throw new Error('Agent chưa sửa được các góp ý.');
+      }
+      if(state.cancelled)return step('cancelled');
+      const failed = tasks.some(t => t.status !== 'done');
+      step('execute', { status: failed ? 'failed' : 'done' });
+      let verification = { status: 'unverified', reason: 'Chưa cấu hình lệnh kiểm tra của dự án.' };
+      if (!failed && opts.verify) {
+        step('verify', { status: 'running' });
+        verification = await opts.verify();
+      }
+      saved.verification = verification; persist(); step('verify', verification);
+      if (state.cancelled) return step('cancelled');
       step('review', { status: 'running' });
       const diff = isGit ? (await git(cwd, ['diff', '--stat'])).stdout : '';
-      const reviewPrompt = `You are the reviewer on a multi-agent team. Other agents just implemented the plan in .supercha/PLAN.md.
-Task results:
-${results.map((r, i) => `${i + 1}. [${r?.ok ? 'ok' : 'FAILED'}] ${r?.title} (by ${r?.agent})\n   ${(r?.summary || '').slice(0, 600).replace(/\n/g, '\n   ')}`).join('\n')}
-${diff ? `\nChanged files (git diff --stat):\n${diff}` : ''}
-Review the actual changes for bugs, security problems and logic errors${isGit ? ' (use git diff)' : ''}. Fix only clear, small defects yourself. Write your verdict to .supercha/REVIEW.md: first line "VERDICT: APPROVE" or "VERDICT: CHANGES NEEDED", then findings.`;
-      const rev = await this.runAgent(opts.reviewer, reviewPrompt, { cwd, extraDirs: opts.extraDirs, autonomy:'edits', model: model(opts.reviewer), meta: meta('review') });
-      let reviewMd = rev.text;
-      try { reviewMd = await fsp.readFile(p.review, 'utf8'); } catch { /* use text */ }
-      const approved = /VERDICT:\s*APPROVE/i.test(reviewMd);
+      const reviewFile = path.join(artifacts, `review-${saved.attempt}.md`);
+      const rev = await run(opts.reviewer, `You are the reviewer. Read ${planFile} and inspect ALL actual changes, including staged and untracked files. Do not implement fixes; report findings for the next repair pass.\nGoal: ${goal}\nTask results: ${JSON.stringify(saved.results)}\nApp-run checks: ${JSON.stringify(verification)}\nChanged files: ${diff}\nWrite your verdict to ${JSON.stringify(reviewFile)}. First line must be exactly "VERDICT: APPROVE" or "VERDICT: CHANGES NEEDED", followed by findings and limitations. An implementation/test failure prevents approval.`, 'review');
+      if (state.cancelled) return step('cancelled');
+      let reviewMd = rev.text || '';
+      if(verification.status==='passed' && opts.validateVerification){verification=await opts.validateVerification();step('verify',verification);}
+      try { reviewMd = await fsp.readFile(reviewFile, 'utf8'); } catch { /* only current run output */ }
+      const valid = /^VERDICT:\s*(APPROVE|CHANGES NEEDED)\s*$/i.test(reviewMd.trim().split(/\r?\n/)[0]);
+      const approved = rev.ok && valid && /^VERDICT:\s*APPROVE\s*$/i.test(reviewMd.trim().split(/\r?\n/)[0]) && !failed && !['failed','stopped'].includes(verification.status);
       step('review', { status: rev.ok ? 'done' : 'failed', review: reviewMd, approved });
-      step('finished', { approved, isGit });
+      const status = failed || !rev.ok || !valid || ['failed','stopped'].includes(verification.status) ? 'failed' : approved ? 'done' : 'needs_changes';
+      saved.status = status; saved.review = reviewMd; persist();
+      step('finished', { approved, isGit, status, verification });
     } catch (err) {
-      step('error', { message: err.message });
+      const wasCancelled=state.cancelled;
+      this.cancelPipeline(id);
+      saved.error = err.message; saved.status = 'failed';
+      try { persist(); } catch { /* preserve the original error */ }
+      if(wasCancelled)step('cancelled');else step('error', { message: err.message });
     } finally {
+      await Promise.allSettled([...state.promises]);
       this.pipelines.delete(id);
     }
     return id;
@@ -247,10 +293,9 @@ Review the actual changes for bugs, security problems and logic errors${isGit ? 
     return true;
   }
 
-  /** Reject = stash every change (tracked + untracked). Recoverable with `git stash pop`. */
+  /** Legacy callers cannot identify ownership, so never stash the whole project. */
   async rejectChanges(cwd) {
-    const r = await git(cwd, ['stash', 'push', '-u', '-m', `supercha-rejected-${new Date().toISOString()}`]);
-    return { ok: r.ok, message: r.ok ? r.stdout.trim() || 'Đã cất các thay đổi vào git stash' : r.stderr };
+    throw new Error('Mở Công việc và chọn đúng bản làm việc để cất thay đổi. Lượt cũ không tự hoàn tác cả dự án.');
   }
 }
 

@@ -100,6 +100,8 @@ export function applyTheme({ theme = current.theme, accent = current.accent, fx 
   try { localStorage.setItem(KEY, JSON.stringify(current)); } catch { /* storage off */ }
   // Native title-bar buttons (minimize/maximize/close) follow the theme too.
   window.supercha?.setTitleBar?.({ color: t.vars.side, symbolColor: t.vars.muted }).catch?.(() => {});
+  // Android app: status bar takes the title-bar color, the navigation bar the page color.
+  try { window.SuperChaAndroid?.setBarColors?.(t.vars.side, t.vars.bg, t.scheme === 'light'); } catch { /* older app */ }
 }
 
 /** Before the first render: last saved choice, so there is no flash of the dark theme. */

@@ -36,7 +36,7 @@ export default function Popover({ trigger, children, align = 'right', up = true,
 
   useEffect(() => {
     if (!open) return;
-    const close = e => { if (!ref.current?.contains(e.target) && !panel.current?.contains(e.target)) setOpen(false); };
+    const close = e => { if (e.target?.classList?.contains('pop-scrim')) return; /* its own click closes, so the tap can't reach what is under it */ if (!ref.current?.contains(e.target) && !panel.current?.contains(e.target)) setOpen(false); };
     const esc = e => { if (e.key === 'Escape' && !e.defaultPrevented) { setOpen(false); ref.current?.querySelector('button')?.focus(); } };
     window.addEventListener('mousedown', close);
     window.addEventListener('keydown', esc);
@@ -45,8 +45,11 @@ export default function Popover({ trigger, children, align = 'right', up = true,
 
   return <div className="pop-wrap" ref={ref}>
     <button className={`${triggerClass} ${open ? 'open' : ''}`} onClick={() => setOpen(!open)} title={title} aria-expanded={open}>{trigger}</button>
-    {open && createPortal(<div ref={panel} className={`pop ${place?.up ? 'up' : 'down'} ${align} ${className}`} style={{ position: 'fixed', top: place?.top ?? 0, left: place?.left ?? 0, bottom: 'auto', right: 'auto', maxHeight: place?.maxHeight ?? 420, maxWidth: 'calc(100vw - 24px)', minWidth: 'min(260px, calc(100vw - 24px))', overflowY: 'auto', visibility: place ? 'visible' : 'hidden', zIndex: 300 /* above dialogs (100), e.g. menus inside Settings */ }}>
+    {open && createPortal(<>
+      {/* phones: menus are bottom sheets over a dimmed screen (fx.css) */}
+      <div className="pop-scrim" onClick={() => setOpen(false)} />
+      <div ref={panel} className={`pop ${place?.up ? 'up' : 'down'} ${align} ${className}`} style={{ position: 'fixed', top: place?.top ?? 0, left: place?.left ?? 0, bottom: 'auto', right: 'auto', maxHeight: place?.maxHeight ?? 420, maxWidth: 'calc(100vw - 24px)', minWidth: 'min(260px, calc(100vw - 24px))', overflowY: 'auto', visibility: place ? 'visible' : 'hidden', zIndex: 300 /* above dialogs (100), e.g. menus inside Settings */ }}>
       {typeof children === 'function' ? children(() => setOpen(false)) : children}
-    </div>, document.body)}
+    </div></>, document.body)}
   </div>;
 }

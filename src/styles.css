@@ -16,6 +16,9 @@ button:disabled { cursor: default; opacity: .4; }
 ::-webkit-scrollbar-thumb:hover { background-color: var(--line-strong); }
 code, pre { font-family: var(--mono); }
 .muted { color: var(--muted); } .small { font-size: 12px; } .pad { padding: 12px; } .grow { flex: 1; }
+.work-message-link { margin: -4px 0 22px 38px; }
+.modal-backdrop.permission-layer { z-index: 160; }
+.preview-feedback { margin: 8px 20px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; }.preview-feedback label { display:flex;flex-direction:column;gap:8px; }.preview-feedback code { overflow-wrap:anywhere; }.preview-feedback textarea { background:var(--side);border:1px solid var(--line);border-radius:8px;padding:10px;min-height:70px; }.preview-feedback button { margin:8px 8px 0 0; }
 .boot { height: 100%; display: grid; place-items: center; color: var(--muted); }
 kbd { font: 11px var(--mono); opacity: .6; margin-left: 6px; }
 

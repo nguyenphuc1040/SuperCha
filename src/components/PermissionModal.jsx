@@ -25,7 +25,7 @@ export default function PermissionModal({
   const detail = i.command ?? i.CommandLine ?? i.file_path ?? i.Path ?? i.AbsolutePath ?? i.url ?? i.Url ?? req.title ?? '';
   const content = i.content ?? i.Content;
   const [verb, cls] = RISK[req.risk] ?? RISK.other;
-  return <div className="modal-backdrop">
+  return <div className="modal-backdrop permission-layer">
       <div className={`modal ${cls}`}>
         <div className="modal-title">
           <AgentAvatar agent={req.agentName} size={24} />
@@ -45,7 +45,7 @@ export default function PermissionModal({
         <div className="modal-actions">
           {queued > 0 && <span className="muted small"><T vi="còn" en="remaining" />{translateUi(queued)}<T vi="yêu cầu chờ" en="pending requests" /></span>}
           <span className="grow" />
-          <button className="btn ghost" onClick={() => onDecide(req.id, 'deny')}><T vi="Từ chối" en="Deny" /><kbd>Esc</kbd></button>
+          <button autoFocus className="btn ghost" onClick={() => onDecide(req.id, 'deny')}><T vi="Từ chối" en="Deny" /><kbd>Esc</kbd></button>
           <button className={`btn ${cls === 'danger' ? 'danger' : 'primary'}`} onClick={() => onDecide(req.id, 'allow')}><T vi="Cho phép" en="Allow" /><kbd>Ctrl ↵</kbd></button>
         </div>
       </div>

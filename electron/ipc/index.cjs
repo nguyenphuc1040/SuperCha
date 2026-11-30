@@ -17,7 +17,7 @@ const localPath = (p) => {
 const IMAGE_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
 
 /** Registers every channel; returns { channel: fn } so the phone remote can call the same handlers. */
-function registerIpc({ getWindow, store, permissions, chat, agents, context, extensions, attachments, accounts, bus, remote }) {
+function registerIpc({ getWindow, store, permissions, chat, agents, context, extensions, attachments, accounts, bus, work, remote }) {
   const handlers = {};
   const handle = (ch, fn) => {
     handlers[ch] = fn;
@@ -93,7 +93,48 @@ function registerIpc({ getWindow, store, permissions, chat, agents, context, ext
   handle('chat:send', (opts) => chat.send(opts));
   handle('chat:stop', (threadId) => chat.stop(threadId));
   handle('chat:unqueue', (threadId, id) => chat.unqueue(threadId, id));
-  handle('chat:reject', (threadId) => chat.reject(threadId));
+  handle('chat:reject', (threadId, workItemId) => chat.reject(threadId, workItemId));
+  // ---------------------------------------------------------------- workspaces, review and jobs
+  handle('work:list', (projectId) => work.list(projectId));
+  handle('work:get', (id) => work.get(id));
+  handle('work:changes', (id) => work.changes(id));
+  handle('work:diff', (id, repo, file, sinceReview) => work.diff(id, repo, file, sinceReview));
+  handle('work:comment', (id, data) => work.comment(id, data));
+  handle('work:reviewed', (id) => work.markReviewed(id));
+  handle('work:apply', (id) => work.apply(id));
+  handle('work:discard', async (id) => {await work.stopJobs(id);return work.discard(id);});
+  handle('work:retry', (id, feedback) => chat.retryWork(id, feedback));
+  handle('work:settings', (projectId) => work.settings(projectId));
+  handle('work:saveSettings', (projectId, value) => work.saveSettings(projectId, value));
+  handle('work:draft', (projectId,title,description) => work.draft(projectId,title,description));
+  handle('work:start', async (id, options={}) => {
+    const draft=work.get(id);
+    if(draft.status !== 'backlog' || draft.starting)throw new Error('Công việc đã bắt đầu');
+    draft.starting=true;
+    try {
+      const profile=work.settings(draft.projectId).profiles?.find(p=>p.id===options.profileId);
+      if(options.profileId && !profile)throw new Error('Cấu hình giao việc không còn tồn tại. Chọn lại cấu hình.');
+      const settings={...options,...profile};
+      const available=(await agents.list()).filter(a=>a.path && a.enabled!==false).map(a=>a.name);
+      const {route}=require('../runtime/orchestrator.cjs');
+      const load=Object.fromEntries(available.map(a=>[a,[...chat.runs.values()].filter(r=>r.msg.agent===a && r.msg.status==='running').length]));
+      const unavailable=available.filter(a=>store.data.quota[a]?.groups?.some(g=>g.buckets?.some(b=>b.remaining===0 && (!b.resetsAt || b.resetsAt*1000>Date.now()))));
+      const selected=route(draft.goal,available,{preferred:settings.agent,load,unavailable});
+      if(settings.agent && (!available.includes(settings.agent) || unavailable.includes(settings.agent)))throw new Error('Agent trong cấu hình chưa sẵn sàng. Bật CLI hoặc chọn cấu hình khác.');
+      if(!selected)throw new Error('Không có CLI sẵn sàng. Kiểm tra kết nối và hạn mức.');
+      const thread=store.createThread(draft.projectId,{agent:selected,model:settings.model});
+      try{await chat.send({threadId:thread.id,text:draft.goal,agent:selected,model:settings.model || '',effort:settings.effort || '',autonomy:settings.autonomy || 'ask',mode:settings.mode || 'single',team:{planner:selected,executors:available.filter(a=>!unavailable.includes(a)),reviewer:selected}});}
+      catch(e){if(!thread.messages.length)store.deleteThread(thread.id);throw e;}
+      const started=work.list(draft.projectId).find(w=>w.id!==id && w.threadId===thread.id);
+      if(started){started.title=draft.title;started.originDraft=id;work.changed(started);draft.dispatchedTo=started.id;}
+      draft.status='dispatched';draft.threadId=thread.id;work.changed(draft);return thread;
+    } finally {draft.starting=false;store.save();}
+  });
+  handle('work:resumeQueue', (threadId) => {chat.drain(threadId);return true;});
+  handle('work:git', (id) => work.gitInfo(id));
+  handle('work:gitAction', (id,repo,action,input) => work.gitAction(id,repo,action,input));
+  handle('work:job', async (id,kind,repo) => (await work.startJob(id,kind,repo)).job);
+  handle('work:stopJob', (id,kind,repo) => work.stopJob(id,kind,repo));
 
   // ---------------------------------------------------------------- CLIs
   handle('models:list', (agent, refresh) => agents.listModels(agent, refresh));
