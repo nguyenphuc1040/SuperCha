@@ -1,6 +1,6 @@
 {
   "name": "supercha",
-  "version": "0.3.1",
+  "version": "0.3.3",
   "private": true,
   "description": "SuperCha - an orchestrator desktop app that drives Claude Code, Codex, Gemini and other agent CLIs as workers.",
   "main": "electron/main.cjs",
@@ -10,7 +10,6 @@
     "dist:win": "npm run build && electron-builder --win portable --x64",
     "start": "vite build && electron .",
     "test": "node --test test/core.test.cjs test/hook.test.cjs test/extensions.test.cjs test/projects.test.cjs test/cli-tasks.test.cjs test/attachments.test.cjs test/cli-enabled.test.cjs test/prompt-context.test.cjs test/chat-queue.test.cjs test/resource-cache.test.cjs test/remote.test.cjs test/workflow.test.cjs",
-    "desktop:workflow": "electron test/desktop-workflow.cjs",
     "smoke": "electron test/desktop-smoke.cjs",
     "smoke:portable": "node test/portable-smoke.cjs",
     "e2e": "node test/e2e.cjs",

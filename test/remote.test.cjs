@@ -84,3 +84,54 @@ test('remote: pairing, allow-list and events', async () => {
     assert.equal((await req(port, 'POST', '/api/call', { cookie, body: { ch: 'app:init' } })).status, 401);
   } finally { await remote.stop(); }
 });
+
+test('remote: web remote PIN pairing and on/off switch', async () => {
+  const { remote, store } = setup();
+  const port = await listen(remote);
+  const ua = (s) => ({ 'User-Agent': s });
+  const get = (p, headers = {}) => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path: p, headers }, (res) => { let d = ''; res.on('data', (c) => (d += c)); res.on('end', () => resolve({ status: res.statusCode, data: d })); }).on('error', reject);
+  });
+  try {
+    const pin = store.data.prefs.remote.pin;
+    assert.match(pin, /^\d{6}$/, 'a 6-digit PIN is created');
+    assert.equal((await req(port, 'POST', '/api/pair', { body: { pin: pin === '000000' ? '111111' : '000000' } })).status, 401, 'wrong PIN refused');
+    const paired = await req(port, 'POST', '/api/pair', { body: { pin: `${pin.slice(0, 3)} ${pin.slice(3)}` } });
+    assert.equal(paired.status, 200, 'PIN pairs (spaces ignored)');
+    const cookie = paired.headers['set-cookie'][0].split(';')[0];
+    assert.equal((await req(port, 'POST', '/api/call', { cookie, body: { ch: 'app:init', args: [] } })).status, 200);
+
+    // Web remote off: browsers are refused, the Android app still works.
+    const info = await remote.set({ web: false });
+    assert.equal(info.web, false);
+    assert.equal(info.running, true, 'server keeps running for the app');
+    assert.equal((await req(port, 'POST', '/api/call', { cookie, body: { ch: 'app:init', args: [] } })).status, 403);
+    assert.equal((await get('/')).status, 403, 'browser gets the "turned off" page');
+    assert.equal((await get('/', ua('Mozilla/5.0 SuperChaAndroid/2'))).data, '<h1>ui</h1>', 'Android app still served');
+    const st = JSON.parse((await get('/api/status')).data);
+    assert.equal(st.data.webOff, true);
+
+    // Back on (also starts a stopped server).
+    await remote.set({ enabled: false });
+    assert.equal(remote.server, null);
+    store.data.prefs.remote.port = 0;
+    const on = await remote.set({ web: true });
+    assert.equal(on.enabled, true);
+    assert.equal(on.running, true);
+
+    // PIN turned off: a browser with no cookie gets in; back on, it is refused again.
+    const p2 = remote.server.address().port;
+    assert.equal((await req(p2, 'POST', '/api/call', { body: { ch: 'app:init', args: [] } })).status, 401);
+    assert.equal((await remote.set({ requirePin: false })).requirePin, false);
+    assert.equal((await req(p2, 'POST', '/api/call', { body: { ch: 'app:init', args: [] } })).status, 200, 'no PIN needed');
+    await remote.set({ requirePin: true });
+    assert.equal((await req(p2, 'POST', '/api/call', { body: { ch: 'app:init', args: [] } })).status, 401, 'PIN needed again');
+
+    // 20 wrong PINs: a new PIN is made.
+    const before = store.data.prefs.remote.pin;
+    remote.pinFailures = 19; remote.failures = [];
+    const wrong = before === '000000' ? '111111' : '000000';
+    await req(remote.server.address().port, 'POST', '/api/pair', { body: { pin: wrong } });
+    assert.notEqual(store.data.prefs.remote.pin, before, 'PIN rotated after repeated guesses');
+  } finally { await remote.stop(); }
+});

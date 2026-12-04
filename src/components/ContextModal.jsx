@@ -147,8 +147,8 @@ export default function ContextModal({
 
               <div className="ctx-card">
                 <div className="ctx-card-head"><b><T vi="Bản quét tự động" en="Automatic scan" /></b><span className="muted small">{timeAgo(data.scanAt)} <T vi="· miễn phí" en="· free" /></span></div>
-                <p className="muted small"><T vi="Công nghệ, package, sơ đồ thư mục (thư mục nhiều code đứng trước), lệnh build, git. Tự làm mới sau 6 giờ."
-                  en="Tech stack, packages, folder map (code-heavy folders first), build commands, git. Refreshes every 6 hours." /></p>
+                <p className="muted small"><T vi="Công nghệ, package, sơ đồ thư mục (thư mục nhiều code đứng trước), lệnh build. Tự làm mới sau 6 giờ."
+                  en="Tech stack, packages, folder map (code-heavy folders first), build commands. Refreshes every 6 hours." /></p>
                 <div className="row"><button className={`btn ghost sm ${busy ? 'spin' : ''}`} onClick={rescan}><IconRefresh size={13} /><T vi="Quét lại" en="Rescan" /></button></div>
               </div>
 

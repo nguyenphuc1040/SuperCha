@@ -5,12 +5,11 @@
 const CALLS = {
   init: 'app:init',
   createThread: 'thread:create', getThread: 'thread:get', renameThread: 'thread:rename', deleteThread: 'thread:delete', setThreadAgent: 'thread:setAgent',
-  send: 'chat:send', stop: 'chat:stop', unqueue: 'chat:unqueue', reject: 'chat:reject',
+  send: 'chat:send', stop: 'chat:stop', unqueue: 'chat:unqueue',
   models: 'models:list', refreshQuota: 'quota:refresh', cliStatus: 'cli:status', accounts: 'accounts:list', setActiveAccount: 'accounts:setActive',
   setPolicy: 'policy:set', readImage: 'image:read', saveAttachment: 'attach:saveData', contextGet: 'context:get', extensions: 'extensions:get',
-  workList:'work:list',workGet:'work:get',workChanges:'work:changes',workDiff:'work:diff',workComment:'work:comment',workReviewed:'work:reviewed',
-  workApply:'work:apply',workDiscard:'work:discard',workRetry:'work:retry',workSettings:'work:settings',workSaveSettings:'work:saveSettings',
-  workDraft:'work:draft',workStart:'work:start',resumeQueue:'work:resumeQueue',workGit:'work:git',workGitAction:'work:gitAction',workJob:'work:job',workStopJob:'work:stopJob',
+  workList:'work:list',workGet:'work:get',workRetry:'work:retry',workSettings:'work:settings',workSaveSettings:'work:saveSettings',
+  workDraft:'work:draft',workStart:'work:start',resumeQueue:'work:resumeQueue',workJob:'work:job',workStopJob:'work:stopJob',
 };
 const EVENTS = {
   onMessage: 'thread:message', onThreads: 'threads:changed', onQuota: 'quota', onPermission: 'permission:request',
@@ -22,7 +21,7 @@ const PC_ONLY = 'Chỉ dùng được trên máy tính';
 async function post(url, body) {
   const r = await fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-SuperCha': '1' }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
-  if (r.status === 401 && j.error === 'not-paired') { window.dispatchEvent(new Event('supercha-unpaired')); }
+  if ((r.status === 401 && j.error === 'not-paired') || (r.status === 403 && j.error === 'web-off')) { window.dispatchEvent(new CustomEvent('supercha-unpaired', { detail: j.error })); }
   if (!j.ok) throw new Error(j.error || `HTTP ${r.status}`);
   return j.data;
 }
@@ -76,7 +75,7 @@ function makeApi() {
   const probe = async () => {
     try {
       const r = await fetch('./api/status', { credentials: 'same-origin', cache: 'no-store' }).then((x) => x.json());
-      if (!r.data?.paired) return window.dispatchEvent(new Event('supercha-unpaired')); // pairing code was changed
+      if (!r.data?.paired) return window.dispatchEvent(new CustomEvent('supercha-unpaired', { detail: r.data?.webOff ? 'web-off' : 'not-paired' })); // code changed / web remote off
       connect();
     } catch { retry = setTimeout(probe, document.visibilityState === 'visible' ? 3000 : 15000); }
   };
@@ -118,9 +117,12 @@ export async function remoteReady() {
   }
   try {
     const r = await fetch('./api/status', { credentials: 'same-origin' }).then((x) => x.json());
-    return { paired: !!r.data?.paired };
+    return { paired: !!r.data?.paired, webOff: !!r.data?.webOff };
   } catch (e) { return { paired: false, error: e.message }; }
 }
+
+/** Web remote: pair this browser with the 6-digit PIN shown on the PC. */
+export const pairWithPin = (pin) => post('./api/pair', { pin });
 
 // ---- zoom of the phone app (Settings → Appearance), kept on the phone ----
 export const ZOOM_STEPS = [70, 80, 90, 100, 110, 125, 140];

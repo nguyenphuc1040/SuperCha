@@ -5,7 +5,6 @@ const path = require('node:path');
 const fsp = require('node:fs/promises');
 const fs = require('node:fs');
 const { parseTasks, overlaps } = require('../core/plan.cjs');
-const { git } = require('../core/git.cjs');
 const { createHash, randomUUID } = require('node:crypto');
 const { adaptersFor } = require('../agents/index.cjs');
 const ws = require('../core/workspace.cjs');
@@ -193,8 +192,7 @@ class Orchestrator {
         saved.tasks.forEach(t => { if (t.status !== 'done') t.status = 'pending'; });
       }
       saved.attempt++; persist();
-      const isGit = (await git(cwd, ['rev-parse', '--is-inside-work-tree'])).ok;
-      step('start', { goal, isGit, planner: opts.planner, executors, reviewer: opts.reviewer });
+      step('start', { goal, planner: opts.planner, executors, reviewer: opts.reviewer });
       const planFile = path.join(artifacts, 'plan.json');
       if (!saved.tasks.length) {
         step('plan', { status: 'running' });
@@ -259,9 +257,8 @@ class Orchestrator {
       saved.verification = verification; persist(); step('verify', verification);
       if (state.cancelled) return step('cancelled');
       step('review', { status: 'running' });
-      const diff = isGit ? (await git(cwd, ['diff', '--stat'])).stdout : '';
       const reviewFile = path.join(artifacts, `review-${saved.attempt}.md`);
-      const rev = await run(opts.reviewer, `You are the reviewer. Read ${planFile} and inspect ALL actual changes, including staged and untracked files. Do not implement fixes; report findings for the next repair pass.\nGoal: ${goal}\nTask results: ${JSON.stringify(saved.results)}\nApp-run checks: ${JSON.stringify(verification)}\nChanged files: ${diff}\nWrite your verdict to ${JSON.stringify(reviewFile)}. First line must be exactly "VERDICT: APPROVE" or "VERDICT: CHANGES NEEDED", followed by findings and limitations. An implementation/test failure prevents approval.`, 'review');
+      const rev = await run(opts.reviewer, `You are the reviewer. Read ${planFile} and inspect ALL actual changes, including staged and untracked files. Do not implement fixes; report findings for the next repair pass.\nGoal: ${goal}\nTask results: ${JSON.stringify(saved.results)}\nApp-run checks: ${JSON.stringify(verification)}\nWrite your verdict to ${JSON.stringify(reviewFile)}. First line must be exactly "VERDICT: APPROVE" or "VERDICT: CHANGES NEEDED", followed by findings and limitations. An implementation/test failure prevents approval.`, 'review');
       if (state.cancelled) return step('cancelled');
       let reviewMd = rev.text || '';
       if(verification.status==='passed' && opts.validateVerification){verification=await opts.validateVerification();step('verify',verification);}
@@ -271,7 +268,7 @@ class Orchestrator {
       step('review', { status: rev.ok ? 'done' : 'failed', review: reviewMd, approved });
       const status = failed || !rev.ok || !valid || ['failed','stopped'].includes(verification.status) ? 'failed' : approved ? 'done' : 'needs_changes';
       saved.status = status; saved.review = reviewMd; persist();
-      step('finished', { approved, isGit, status, verification });
+      step('finished', { approved, status, verification });
     } catch (err) {
       const wasCancelled=state.cancelled;
       this.cancelPipeline(id);
@@ -294,9 +291,6 @@ class Orchestrator {
   }
 
   /** Legacy callers cannot identify ownership, so never stash the whole project. */
-  async rejectChanges(cwd) {
-    throw new Error('Mở Công việc và chọn đúng bản làm việc để cất thay đổi. Lượt cũ không tự hoàn tác cả dự án.');
-  }
 }
 
-module.exports = { Orchestrator, route, git };
+module.exports = { Orchestrator, route };

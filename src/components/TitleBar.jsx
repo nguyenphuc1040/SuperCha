@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { t as translateUi } from '../lib/i18n.jsx';
+import WebRemoteButton from './WebRemoteButton.jsx';
 
 /**
  * App-drawn title bar (the window has no system title bar).
@@ -57,6 +58,7 @@ export default function TitleBar({ sidebarOpen, onToggleSidebar, onNewChat, titl
         {subtitle && <span className="tb-title-sub">{subtitle}</span>}
       </div>
       <div className="tb-right no-drag">
+        {!window.supercha?.remote && <WebRemoteButton />}
         {onBrowser && <button className={`tb-btn ${browserOpen ? 'on' : ''}`} onClick={onBrowser} title={translateUi(browserOpen ? 'Đóng trình duyệt xem trước' : 'Trình duyệt xem trước (hộp cát)')}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></svg>
         </button>}

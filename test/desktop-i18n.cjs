@@ -17,7 +17,7 @@ fs.writeFileSync(path.join(temp, 'supercha-data.json'), JSON.stringify({
       blocks: [{ type: 'thought', text: 'thinking' }, { type: 'tool', id: 'x', tool: 'Bash', input: 'ls', status: 'ok', output: 'a.txt' }, { type: 'text', text: 'Done.' }] },
     { id: 'r2', role: 'assistant', kind: 'run', agent: 'antigravity', model: '', status: 'stopped', ts: now, blocks: [{ type: 'error', text: 'x' }] },
     { id: 'u2', role: 'user', text: 'team goal', ts: now, mode: 'team' },
-    { id: 'pl', role: 'assistant', kind: 'pipeline', status: 'done', approved: true, isGit: true, goal: 'g', planner: 'claude', executors: ['antigravity'], reviewer: 'claude', ts: now,
+    { id: 'pl', role: 'assistant', kind: 'pipeline', status: 'done', approved: true, goal: 'g', planner: 'claude', executors: ['antigravity'], reviewer: 'claude', ts: now,
       stages: { plan: 'done', execute: 'done', review: 'done' }, tasks: [{ title: 'Task A', status: 'done', agent: 'antigravity' }],
       runs: [{ id: 'c1', kind: 'run', agent: 'claude', label: 'Lập kế hoạch', status: 'done', blocks: [] }, { id: 'c2', kind: 'run', agent: 'antigravity', label: 'Task 1', status: 'failed', blocks: [] }], review: 'VERDICT: APPROVE' },
   ] }],

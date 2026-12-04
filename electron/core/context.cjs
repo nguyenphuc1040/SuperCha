@@ -1,6 +1,6 @@
 // Project context: what every agent should know before it touches the project.
 //
-//   scan (free, automatic)      tech stack, folder map, file counts, build commands, git
+//   scan (free, automatic)      tech stack, folder map, file counts, build commands
 //   .supercha/PROJECT.md        deep brief written by an agent or by you
 //   .supercha/MEMORY.md         durable facts agents append while working
 //   other CLIs' rule files      CLAUDE.md / AGENTS.md / GEMINI.md / .cursorrules …
@@ -10,7 +10,6 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
 const ws = require('./workspace.cjs');
 const { recentMemory } = require('./promptContext.cjs');
 
@@ -32,10 +31,6 @@ const RULE_FILES = ['CLAUDE.md', '.claude/CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 
 const exists = (p) => { try { fs.accessSync(p); return true; } catch { return false; } };
 const readText = async (p, max = 200000) => { try { const s = await fsp.readFile(p, 'utf8'); return s.length > max ? s.slice(0, max) : s; } catch { return null; } };
 const clip = (s, n) => (s && s.length > n ? s.slice(0, n).replace(/\n[^\n]*$/, '') + '\n…(rút gọn)' : s);
-
-function git(cwd, args) {
-  return new Promise((resolve) => execFile('git', args, { cwd, windowsHide: true, timeout: 8000 }, (err, out) => resolve(err ? null : out.trim())));
-}
 
 // ------------------------------------------------------------ scanning
 async function walk(root) {
@@ -169,10 +164,7 @@ function scanFile(primary, folder) {
 /** Free, local scan of one folder. Cached under the primary folder's .supercha/cache/. */
 async function scanProject(root, { primary = root, budget = BUDGET.scan, title = 'Project scan (auto)' } = {}) {
   const files = await walk(root);
-  const [{ stack, commands, facts }, map, branch] = await Promise.all([
-    detectStack(root), tree(root, files.code),
-    git(root, ['rev-parse', '--abbrev-ref', 'HEAD']),
-  ]);
+  const [{ stack, commands, facts }, map] = await Promise.all([detectStack(root), tree(root, files.code)]);
   const top = Object.entries(files.counts).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([e, n]) => `${e} ${n}`).join(', ');
   const readme = await readText(path.join(root, 'README.md'), 4000);
   const parts = [
@@ -181,7 +173,6 @@ async function scanProject(root, { primary = root, budget = BUDGET.scan, title =
     stack.length && `- Stack: ${stack.join(' · ')}`,
     ...facts.map((f) => `- ${f}`),
     `- Files: ${files.files}${files.truncated ? '+' : ''} (${top})`,
-    branch && `- Git: branch \`${branch}\``,
     commands.length && `\n### Build / run\n${commands.map((c) => `- ${c}`).join('\n')}`,
     `\n### Folder map (code-heavy folders first, with code-file counts)\n\`\`\`\n${map}\n\`\`\``,
     readme && `\n### README (excerpt)\n${clip(readme, 1500)}`,

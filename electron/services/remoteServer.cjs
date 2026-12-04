@@ -4,6 +4,9 @@
 //   POST /api/call   { ch, args }    -> runs one allow-listed IPC handler (cookie + X-SuperCha header)
 //   GET  /api/events                 -> Server-Sent Events: the same pushes the desktop window gets
 // Pairing token = the QR code in Settings. Changing it signs every phone out.
+// Web remote: any browser on the LAN (laptop, tablet) pairs by typing the 6-digit PIN shown on the
+// PC (POST /api/pair { pin }). prefs.remote.web switches browser access off while the Android app
+// (User-Agent "SuperChaAndroid") keeps working.
 const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -16,11 +19,11 @@ const MAX_BODY = 30 * 1024 * 1024; // pasted photos arrive as base64 data URLs
 // What a phone may call. No native dialogs, window controls or "open on this PC" actions.
 const CALLS = new Set([
   'app:init', 'thread:create', 'thread:get', 'thread:rename', 'thread:delete', 'thread:setAgent',
-  'chat:send', 'chat:stop', 'chat:unqueue', 'chat:reject',
+  'chat:send', 'chat:stop', 'chat:unqueue',
   'models:list', 'quota:refresh', 'cli:status', 'accounts:list', 'accounts:setActive',
   'permission:decide', 'policy:set', 'image:read', 'attach:saveData', 'context:get', 'extensions:get',
-  'work:list','work:get','work:changes','work:diff','work:comment','work:reviewed','work:apply','work:discard','work:retry',
-  'work:settings','work:saveSettings','work:draft','work:start','work:resumeQueue','work:git','work:gitAction','work:job','work:stopJob',
+  'work:list','work:get','work:retry',
+  'work:settings','work:saveSettings','work:draft','work:start','work:resumeQueue','work:job','work:stopJob',
 ]);
 // What a phone hears.
 const EVENTS = new Set(['thread:message', 'threads:changed', 'quota', 'permission:request', 'permission:cancelled', 'cli:task','work:changed']);
@@ -35,6 +38,12 @@ const same = (a, b) => {
   const x = Buffer.from(String(a ?? '')), y = Buffer.from(String(b ?? ''));
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
+const newPin = () => String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+const isApp = (req) => /SuperChaAndroid/.test(String(req.headers['user-agent'] ?? ''));
+const WEB_OFF_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SuperCha</title>
+<body style="font:15px system-ui,sans-serif;background:#0f1115;color:#e6e6e6;display:grid;place-items:center;min-height:100vh;margin:0;text-align:center;padding:24px">
+<div><h1 style="font-size:20px">SuperCha Web remote đang tắt</h1><p>Bật lại trên máy tính: nút <b>Web remote</b> trên thanh tiêu đề, hoặc Cài đặt → Điều khiển từ xa.</p>
+<p style="opacity:.6">Web remote is turned off. Turn it on from the PC (title bar → Web remote).</p></div>`;
 const cookieOf = (req) => Object.fromEntries(String(req.headers.cookie ?? '').split(';').map((s) => s.trim().split('=')).filter((p) => p.length === 2))[COOKIE];
 
 /** IPv4 addresses a phone could reach: Wi-Fi / Ethernet first, VPNs such as Tailscale (100.x) too. */
@@ -88,33 +97,50 @@ class RemoteServer {
     this.server = null;
     this.clients = new Set(); // open SSE responses
     this.failures = []; // timestamps of wrong pairing tokens
+    this.pinFailures = 0; // wrong PINs since the PIN was last made
     this.error = null;
   }
 
   get prefs() {
     const p = this.store.data.prefs.remote ?? {};
-    return { enabled: !!p.enabled, port: Number.isInteger(p.port) ? p.port : 8787, token: p.token || '', autostart: !!p.autostart };
+    return { enabled: !!p.enabled, port: Number.isInteger(p.port) ? p.port : 8787, token: p.token || '', autostart: !!p.autostart, web: p.web !== false, requirePin: p.requirePin !== false, pin: /^\d{6}$/.test(p.pin ?? '') ? p.pin : '' };
   }
 
   savePrefs(change) {
     const next = { ...this.prefs, ...change };
     if (!next.token) next.token = crypto.randomBytes(24).toString('base64url');
+    if (!next.pin) next.pin = newPin();
     this.store.data.prefs.remote = next;
     this.store.save();
     return next;
   }
 
   async info() {
-    const { enabled, port, token, autostart } = this.prefs;
+    const { enabled, port, token, autostart, web, pin, requirePin } = this.savePrefs({});
     const ts = await tailscale();
     const list = lanAddresses().filter((a) => a.address !== ts?.ip).map((a) => ({ ...a, kind: 'lan' }));
     // Tailscale first: works from anywhere and keeps the same name, so the phone never has to re-pair.
     if (ts?.running) list.unshift({ address: ts.dnsName || ts.ip, name: 'Tailscale', kind: 'tailscale', rank: -1 });
     const urls = list.map((a) => ({ ...a, url: `http://${a.address}:${port}/`, pairUrl: `http://${a.address}:${port}/#pair=${token}` }));
-    return { enabled, autostart, running: !!this.server?.listening, port, urls, clients: this.clients.size, error: this.error, tailscale: ts ? { running: ts.running, state: ts.state } : null };
+    return { enabled, autostart, web, pin, requirePin, running: !!this.server?.listening, port, urls, clients: this.clients.size, error: this.error, tailscale: ts ? { running: ts.running, state: ts.state } : null };
   }
 
-  async set({ enabled, port, autostart } = {}) {
+  async set({ enabled, port, autostart, web, requirePin } = {}) {
+    if (requirePin != null && enabled == null && port == null && web == null) {
+      // PIN off: any browser on the network gets in without pairing. Back on: browsers re-check.
+      this.savePrefs({ requirePin: !!requirePin });
+      if (requirePin) this.dropBrowsers();
+      this.onChange();
+      return this.info();
+    }
+    if (web != null && enabled == null && port == null) {
+      // Browser access only: no restart. Turning it on starts the server if it was off.
+      const next = this.savePrefs({ web: !!web, ...(web ? { enabled: true } : {}) });
+      if (!web) this.dropBrowsers();
+      if (next.enabled && !this.server) await this.start();
+      this.onChange();
+      return this.info();
+    }
     if (port != null && !(Number.isInteger(port) && port >= 1024 && port <= 65535)) throw new Error('Cổng phải từ 1024 đến 65535');
     if (autostart != null && enabled == null && port == null) { this.savePrefs({ autostart: !!autostart }); return this.info(); } // no restart needed
     const next = this.savePrefs({ ...(enabled != null ? { enabled: !!enabled } : {}), ...(port != null ? { port } : {}), ...(autostart != null ? { autostart: !!autostart } : {}) });
@@ -125,7 +151,7 @@ class RemoteServer {
 
   /** New pairing token: every paired phone has to scan again. */
   async rotate() {
-    this.savePrefs({ token: crypto.randomBytes(24).toString('base64url') });
+    this.savePrefs({ token: crypto.randomBytes(24).toString('base64url'), pin: newPin() });
     for (const res of this.clients) res.end();
     this.clients.clear();
     this.onChange();
@@ -152,6 +178,11 @@ class RemoteServer {
     if (s) await new Promise((r) => { s.close(() => r()); s.closeAllConnections?.(); });
   }
 
+  /** Web remote switched off: close the event streams of browsers (the Android app stays). */
+  dropBrowsers() {
+    for (const res of [...this.clients]) if (!res.app) { res.end(); this.clients.delete(res); }
+  }
+
   /** Called by the bus for everything sent to the desktop window. */
   broadcast(channel, payload) {
     if (!EVENTS.has(channel) || !this.clients.size) return;
@@ -159,7 +190,11 @@ class RemoteServer {
     for (const res of this.clients) res.write(line);
   }
 
-  authed(req) { const t = this.prefs.token; return !!t && same(cookieOf(req), t); }
+  authed(req) {
+    const { token, web, requirePin } = this.prefs;
+    if (web && !requirePin && !isApp(req)) return true; // web remote with the PIN turned off
+    return !!token && same(cookieOf(req), token);
+  }
 
   json(res, code, body, headers = {}) {
     if (res.headersSent) return res.end();
@@ -179,6 +214,12 @@ class RemoteServer {
   async route(req, res) {
     const url = new URL(req.url, 'http://x');
     const p = url.pathname;
+    const webOff = !this.prefs.web && !isApp(req);
+    if (webOff) {
+      if (p === '/api/status') return this.json(res, 200, { ok: true, data: { paired: false, webOff: true } });
+      if (p.startsWith('/api/')) return this.json(res, 403, { ok: false, error: 'web-off' });
+      if (p === '/' || !path.extname(p) || p.endsWith('.html')) { res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(WEB_OFF_PAGE); }
+    }
     if (p.startsWith('/api/')) {
       // Every API POST needs this header: browsers can't send it cross-site without a CORS preflight we never answer.
       if (req.method === 'POST' && req.headers['x-supercha'] !== '1') return this.json(res, 403, { ok: false, error: 'Forbidden' });
@@ -196,8 +237,12 @@ class RemoteServer {
     const now = Date.now();
     this.failures = this.failures.filter((t) => now - t < 60_000);
     if (this.failures.length >= 10) return this.json(res, 429, { ok: false, error: 'Thử lại sau 1 phút' });
-    const { token } = await this.readBody(req);
-    if (!this.prefs.token || !same(token, this.prefs.token)) { this.failures.push(now); return this.json(res, 401, { ok: false, error: 'Mã ghép nối không đúng hoặc đã bị đổi' }); }
+    const { token, pin } = await this.readBody(req);
+    const prefs = this.prefs;
+    const ok = pin != null ? !!prefs.pin && same(String(pin).replace(/\D/g, ''), prefs.pin) : !!prefs.token && same(token, prefs.token);
+    if (!ok && pin != null && ++this.pinFailures >= 20) { this.pinFailures = 0; this.savePrefs({ pin: newPin() }); this.onChange(); } // guessing: start over with a new PIN
+    if (ok && pin != null) this.pinFailures = 0;
+    if (!ok) { this.failures.push(now); return this.json(res, 401, { ok: false, error: pin != null ? 'Mã PIN không đúng' : 'Mã ghép nối không đúng hoặc đã bị đổi' }); }
     return this.json(res, 200, { ok: true, data: true }, { 'Set-Cookie': `${COOKIE}=${this.prefs.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000` });
   }
 
@@ -210,6 +255,7 @@ class RemoteServer {
   events(req, res) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.write('retry: 2000\n\n');
+    res.app = isApp(req);
     this.clients.add(res);
     this.onChange();
     const beat = setInterval(() => res.write(': ping\n\n'), 20_000);

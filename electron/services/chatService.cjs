@@ -199,21 +199,19 @@ class ChatService {
       let workItem;
       try {
         if (this.work) {
-          workItem = await this.work.prepare({ projectId: thread.projectId, threadId, goal: text, mode: opts.workspaceMode, reuseId: opts.workItemId });
+          workItem = await this.work.prepare({ projectId: thread.projectId, threadId, goal: text, reuseId: opts.workItemId });
           msg.workItemId = workItem.id;
           workItem.single = { agent, model, effort, autonomy, account };
           await this.prepareWork(workItem, !!opts.workItemId);
           if (workItem.cancelRequested || msg.status === 'stopped') {workItem.status='stopped';this.work.changed(workItem);return;}
           this.bus.publishMessage(threadId, msg);
         }
-        const isolated = workItem?.mode === 'isolated';
-        const workPrompt=isolated && !opts.workItemId ? `Previous conversation (context only):\n${transcript(thread.messages.slice(0,-2),24000)}\n\nCurrent task:\n${text}` : prompt;
-        const res = await this.orchestrator.runAgent(agent, workPrompt, {
-          cwd: workItem?.cwd || folders.cwd, contextRoot: folders.cwd, extraDirs: workItem?.extraDirs || folders.extraDirs, attachments, autonomy, ...this.agents.resolveModel(agent, model, effort), sessionId: isolated ? workItem.sessionId || null : sessionId,
-          knownContextVersion: isolated ? workItem.contextVersion || null : thread.contextVersions?.[skey] ?? null, runId, account,
+        const res = await this.orchestrator.runAgent(agent, prompt, {
+          cwd: workItem?.cwd || folders.cwd, contextRoot: folders.cwd, extraDirs: workItem?.extraDirs || folders.extraDirs, attachments, autonomy, ...this.agents.resolveModel(agent, model, effort), sessionId,
+          knownContextVersion: thread.contextVersions?.[skey] ?? null, runId, account,
         });
-        if (res.sessionId) { if (!isolated) thread.sessions[skey] = res.sessionId; else workItem.sessionId = res.sessionId; msg.sessionId = res.sessionId; }
-        if (res.ok && !isolated && (res.sessionId || sessionId)) {
+        if (res.sessionId) { thread.sessions[skey] = res.sessionId; msg.sessionId = res.sessionId; }
+        if (res.ok && (res.sessionId || sessionId)) {
           thread.sessionCursors = { ...thread.sessionCursors, [skey]: msg.id };
           if (res.contextVersion) thread.contextVersions = { ...thread.contextVersions, [skey]: res.contextVersion };
         }
@@ -226,12 +224,11 @@ class ChatService {
           workItem.status = msg.status === 'stopped' ? 'stopped' : res.ok ? 'done' : 'failed';
           workItem.verification = {status:'unverified',reason:'Chưa chạy lệnh kiểm tra từ ứng dụng.'};
           this.work.changed(workItem);
-          if(opts.workItemId)workItem.comments.forEach(c=>{if(c.status==='sent')c.status=res.ok?'addressed':'open';});
         }
       } catch (err) {
         applyEvent(msg, { kind: 'error', text: err.message });
         msg.status = msg.status==='stopped' ? 'stopped' : 'failed';
-        if (workItem) { workItem.status=msg.status; workItem.error=err.message;workItem.comments.forEach(c=>{if(c.status==='sent')c.status='open';}); this.work.changed(workItem); }
+        if (workItem) { workItem.status=msg.status; workItem.error=err.message; this.work.changed(workItem); }
       } finally {
         if (msg.status === 'running') msg.status = 'failed';
         msg.doneAt = Date.now();
@@ -303,7 +300,6 @@ class ChatService {
 
   async prepareWork(item, resume = false) {
     this.work.acquire(item);
-    if (!resume) for (const repo of item.repos) if (!repo.alias && repo.isGit) repo.startTree = await this.work.snapshot(repo);
     if (!resume && this.work.settings(item.projectId).scripts?.setup) {
       for (const [i,repo] of item.repos.entries()) if (!repo.alias) {
         if(item.cancelRequested)throw new Error('Đã dừng chuẩn bị môi trường.');
@@ -329,7 +325,6 @@ class ChatService {
     let item;
     const step = (stage, data = {}) => {
       if (['plan', 'execute', 'review'].includes(stage) && data.status) msg.stages[stage] = data.status;
-      if (stage === 'start') msg.isGit = data.isGit;
       if (stage === 'plan' && data.tasks) msg.tasks = data.tasks.map((t) => ({ ...t, status: t.status || 'pending' }));
       if (stage === 'task') msg.tasks[data.index] = { ...msg.tasks[data.index], status: data.status, agent: data.agent };
       if (stage === 'review' && data.review) { msg.review = data.review; msg.approved = data.approved; }
@@ -346,8 +341,7 @@ class ChatService {
     (async () => {
       try {
         if (this.work) {
-          item = await this.work.prepare({id,projectId:thread.projectId,threadId:thread.id,goal,mode:team.workspaceMode,reuseId:resumeItem?.id});
-          msg.workspaceMode=item.mode;
+          item = await this.work.prepare({id,projectId:thread.projectId,threadId:thread.id,goal,reuseId:resumeItem?.id});
           item.team = team; item.autonomy = autonomy; item.attachments = attachments;
           await this.prepareWork(item,!!resumeItem);
           if(item.cancelRequested || msg.status==='stopped'){step('cancelled');return;}
@@ -362,9 +356,6 @@ class ChatService {
         await this.orchestrator.runPipeline(goal, { id, cwd: item?.cwd || folders.cwd, contextRoot: folders.cwd, extraDirs: item?.extraDirs || folders.extraDirs, artifacts:item?.artifacts, attachments, ...team, autonomy, verify, validateVerification:verify?()=>this.work.verification(id):null, resume:!!resumeItem,feedback,
           accounts: Object.fromEntries([team.planner,...(team.executors || []),team.reviewer].map(a=>[a,this.accounts?.resolve(a,thread.accounts?.[a]) || 'default'])),
         }, step);
-        if (item && feedback) {
-          item.comments.forEach(c=>{if(c.status==='sent')c.status=msg.status==='done'?'addressed':'open';});this.work.changed(item);
-        }
       } catch(e) { if(msg.status==='stopped')step('cancelled');else step('error',{message:e.message}); }
     })()
       .finally(() => {
@@ -380,36 +371,19 @@ class ChatService {
     return { ok: true };
   }
 
-  async retryWork(id, feedback = false) {
+  async retryWork(id) {
     const item=this.work.get(id), thread=this.store.thread(item.threadId);
     if(!thread)throw new Error('Cuộc trò chuyện gốc không còn tồn tại');
     if(this.isBusy(thread.id))throw new Error('Cuộc trò chuyện đang chạy');
     if(!['done','needs_changes','failed','stopped','interrupted'].includes(item.status))throw new Error('Tác vụ chưa thể tiếp tục');
     const folders=this.foldersFor(thread);
-    const comments=item.comments.filter(c=>c.status==='open');
-    if(feedback && !comments.length)throw new Error('Chưa có góp ý mới');
     if(item.team) {
       const failedChecks=Object.values(item.jobs || {}).filter(j=>j.kind==='test' && j.status==='failed').map(j=>`${j.command}\nExit ${j.code}\n${j.log?.slice(-6000) || ''}`).join('\n');
-      const prompt=feedback?comments.map(c=>`${item.repos[c.repoIndex].cwd}/${c.file}:${c.line} (${c.side}) — ${c.text}`).join('\n'):
-        item.status==='needs_changes'?`Address the reviewer findings, then rerun relevant checks:\n${item.review || ''}`:
+      const prompt=item.status==='needs_changes'?`Address the reviewer findings, then rerun relevant checks:\n${item.review || ''}`:
         item.verification?.status==='failed'?`Fix the failing app-run checks without weakening their assertions:\n${failedChecks}\n${item.review || ''}`:'';
-      const result=this.runTeam(thread,folders,item.goal,{autonomy:item.autonomy,attachments:item.attachments,team:item.team,resumeItem:item,feedback:prompt});
-      if(feedback) {comments.forEach(c=>c.status='sent');this.work.changed(item);}
-      return result;
+      return this.runTeam(thread,folders,item.goal,{autonomy:item.autonomy,attachments:item.attachments,team:item.team,resumeItem:item,feedback:prompt});
     }
-    const prompt=feedback?`Address these review comments, preserving unrelated changes:\n${comments.map(c=>`${item.repos[c.repoIndex].cwd}/${c.file}:${c.line} (${c.side}): ${c.text}`).join('\n')}`:item.goal;
-    const result=await this.send({threadId:thread.id,text:prompt,workItemId:id,...item.single});
-    if(feedback){comments.forEach(c=>c.status='sent');this.work.changed(item);}return result;
-  }
-
-  async reject(threadId, workItemId) {
-    if (workItemId && this.work) {
-      const item=this.work.get(workItemId);
-      if(item.threadId!==threadId)throw new Error('Tác vụ không thuộc cuộc trò chuyện này');
-      await this.work.discard(workItemId);return {ok:true,message:'Đã cất bản riêng. File gốc không bị thay đổi; bản làm việc vẫn được giữ.'};
-    }
-    const thread = this.store.thread(threadId);
-    return this.orchestrator.rejectChanges(this.foldersFor(thread).cwd);
+    return this.send({threadId:thread.id,text:item.goal,workItemId:id,...item.single});
   }
 }
 

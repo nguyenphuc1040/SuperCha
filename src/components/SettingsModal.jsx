@@ -40,6 +40,17 @@ function RemoteSettings({ en }) {
       <span><T vi="Cho phép điện thoại kết nối" en="Allow phones to connect" /></span>
       {info.running && <span className="remote-live">● <T vi="Đang chạy" en="Running" />{info.clients > 0 && ` · ${info.clients} ${en ? 'connected' : 'đang kết nối'}`}</span>}
     </label>
+    <label className="remote-toggle">
+      <input type="checkbox" checked={info.web && info.running} disabled={busy} onChange={(e) => run(() => api.remoteSet({ web: e.target.checked }))} />
+      <span><T vi="Web remote: cho phép trình duyệt web (laptop, máy tính bảng) trong cùng Wi-Fi" en="Web remote: allow web browsers (laptop, tablet) on the same Wi-Fi" /></span>
+      {info.web && info.running && info.requirePin && <span className="remote-live"><T vi="PIN" en="PIN" /> <b className="remote-pin">{info.pin?.replace(/(\d{3})(\d{3})/, '$1 $2')}</b></span>}
+    </label>
+    {info.web && info.running && <label className="remote-toggle">
+      <input type="checkbox" checked={info.requirePin} disabled={busy} onChange={(e) => run(() => api.remoteSet({ requirePin: e.target.checked }))} />
+      <span><T vi="Yêu cầu mã PIN khi trình duyệt kết nối" en="Require a PIN when a browser connects" /></span>
+    </label>}
+    {info.web && info.running && !info.requirePin && <div className="banner"><T vi="Đã tắt PIN: bất kỳ ai trong cùng mạng Wi-Fi đều điều khiển được agent trên máy này. Chỉ dùng ở mạng nhà tin cậy." en="PIN is off: anyone on this Wi-Fi can control the agents on this PC. Use on a trusted home network only." /></div>}
+    {info.web && info.running && <p className="muted small"><T vi="Mở địa chỉ Wi-Fi bên dưới trên trình duyệt bất kỳ, rồi nhập mã PIN. Tắt mục này thì trình duyệt bị chặn, app Android vẫn dùng được. Nút Web remote trên thanh tiêu đề bật/tắt nhanh." en="Open the Wi-Fi address below in any browser, then type the PIN. Turning this off blocks browsers; the Android app keeps working. The Web remote button in the title bar toggles it quickly." /></p>}
     {(err || info.error) && <div className="banner">{err || info.error}</div>}
     {info.running && (info.urls.length ? <div className="remote-pair-box">
       <div className="remote-qr-col">
@@ -47,7 +58,7 @@ function RemoteSettings({ en }) {
           <button className={!forApp ? 'on' : ''} onClick={() => setForApp(false)}><T vi="Trình duyệt" en="Browser" /></button>
           <button className={forApp ? 'on' : ''} onClick={() => setForApp(true)}><T vi="App Android" en="Android app" /></button>
         </div>
-        <img className="remote-qr" src={forApp ? url.appQr : url.qr} alt="QR" />
+        {(forApp ? url.appQr : url.qr) && <img className="remote-qr" src={forApp ? url.appQr : url.qr} alt="QR" />}
       </div>
       <div className="remote-steps">
         {forApp ? <ol>
@@ -86,7 +97,7 @@ function RemoteSettings({ en }) {
       : <T vi="Tùy chọn này chỉ dùng được trong bản .exe đã build." en="Available in the built .exe only." />}</p>
     <h3 className="set-h3"><T vi="Bảo mật" en="Security" /></h3>
     <div className="remote-row">
-      <button className="btn ghost sm" disabled={busy} onClick={() => run(() => api.remoteRotate())}><T vi="Đổi mã ghép nối (đăng xuất mọi điện thoại)" en="New pairing code (signs every phone out)" /></button>
+      <button className="btn ghost sm" disabled={busy} onClick={() => run(() => api.remoteRotate())}><T vi="Đổi mã ghép nối và PIN (đăng xuất mọi thiết bị)" en="New pairing code and PIN (signs every device out)" /></button>
     </div>
     <div className="remote-row">
       <span><T vi="Cổng" en="Port" /></span>

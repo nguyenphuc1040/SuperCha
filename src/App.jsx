@@ -434,7 +434,7 @@ export default function App() {
           </div> : <>
             <div className="scroll" ref={scrollRef} onScroll={onScroll} onClick={handleCopyClick}>
               <div className="thread-view" key={threadId ?? "new"}>
-                {messages.map(m => <div key={m.id}><Message msg={m} models={models} accounts={accountsData} language={language} onReject={async () => (await api.reject(threadId,m.workItemId)).message} />{m.workItemId && <div className="work-message-link"><button className="btn ghost sm" onClick={()=>setWorkbench({projectId,initialId:m.workItemId})}><T vi="Xem công việc & thay đổi" en="View task & changes" /></button></div>}</div>)}
+                {messages.map(m => <div key={m.id}><Message msg={m} models={models} accounts={accountsData} language={language} />{m.workItemId && <div className="work-message-link"><button className="btn ghost sm" onClick={()=>setWorkbench({projectId,initialId:m.workItemId})}><T vi="Xem công việc" en="View task" /></button></div>}</div>)}
                 {queue.map(q => <QueuedMessage key={q.id} item={q} onRemove={() => api.unqueue(threadId, q.id).catch(e => setError(e.message))} />)}
                 {queue.length>0 && !busy && <button className="btn ghost" onClick={()=>api.resumeQueue(threadId).catch(e=>setError(e.message))}><T vi="Tiếp tục hàng đợi đã lưu" en="Resume saved queue" /></button>}
               </div>

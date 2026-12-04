@@ -30,11 +30,13 @@ function registerIpc({ getWindow, store, permissions, chat, agents, context, ext
   const remoteInfo = async () => {
     const info = await remote().info();
     info.autostartAvailable = app.isPackaged; // dev builds would register electron.exe, not SuperCha
-    const QR = require('qrcode');
+    let QR = null;
+    try { QR = require('qrcode'); } catch { /* not installed: the web remote (URL + PIN) still works */ }
     for (const u of info.urls) {
-      u.qr = await QR.toDataURL(u.pairUrl, { margin: 1, width: 240 });
       // For the Android app (android/): the camera offers "open with SuperCha" for this link.
       u.appLink = `supercha://pair?url=${encodeURIComponent(u.pairUrl)}`;
+      if (!QR) continue;
+      u.qr = await QR.toDataURL(u.pairUrl, { margin: 1, width: 240 });
       u.appQr = await QR.toDataURL(u.appLink, { margin: 1, width: 240 });
     }
     return info;
@@ -93,17 +95,10 @@ function registerIpc({ getWindow, store, permissions, chat, agents, context, ext
   handle('chat:send', (opts) => chat.send(opts));
   handle('chat:stop', (threadId) => chat.stop(threadId));
   handle('chat:unqueue', (threadId, id) => chat.unqueue(threadId, id));
-  handle('chat:reject', (threadId, workItemId) => chat.reject(threadId, workItemId));
   // ---------------------------------------------------------------- workspaces, review and jobs
   handle('work:list', (projectId) => work.list(projectId));
   handle('work:get', (id) => work.get(id));
-  handle('work:changes', (id) => work.changes(id));
-  handle('work:diff', (id, repo, file, sinceReview) => work.diff(id, repo, file, sinceReview));
-  handle('work:comment', (id, data) => work.comment(id, data));
-  handle('work:reviewed', (id) => work.markReviewed(id));
-  handle('work:apply', (id) => work.apply(id));
-  handle('work:discard', async (id) => {await work.stopJobs(id);return work.discard(id);});
-  handle('work:retry', (id, feedback) => chat.retryWork(id, feedback));
+  handle('work:retry', (id) => chat.retryWork(id));
   handle('work:settings', (projectId) => work.settings(projectId));
   handle('work:saveSettings', (projectId, value) => work.saveSettings(projectId, value));
   handle('work:draft', (projectId,title,description) => work.draft(projectId,title,description));
@@ -131,8 +126,6 @@ function registerIpc({ getWindow, store, permissions, chat, agents, context, ext
     } finally {draft.starting=false;store.save();}
   });
   handle('work:resumeQueue', (threadId) => {chat.drain(threadId);return true;});
-  handle('work:git', (id) => work.gitInfo(id));
-  handle('work:gitAction', (id,repo,action,input) => work.gitAction(id,repo,action,input));
   handle('work:job', async (id,kind,repo) => (await work.startJob(id,kind,repo)).job);
   handle('work:stopJob', (id,kind,repo) => work.stopJob(id,kind,repo));
 

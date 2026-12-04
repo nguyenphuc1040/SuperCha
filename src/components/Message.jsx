@@ -182,11 +182,9 @@ const STAGES = [['plan', translateUi("L\u1EADp k\u1EBF ho\u1EA1ch")], ['execute'
 const icon = s => s === 'done' ? '✓' : s === 'failed' ? '✕' : s === 'running' ? '' : '';
 function PipelineMessage({
   msg,
-  models,
-  onReject
+  models
 }) {
   const [openRun, setOpenRun] = useState(null);
-  const [rejected, setRejected] = useState(null);
   return <div className="msg assistant">
       <span className="avatar team"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6.5 6.5 0 0 0-4-6" /></svg></span>
       <div className="msg-main">
@@ -223,7 +221,6 @@ function PipelineMessage({
               <b>{msg.approved ? translateUi("Reviewer \u0111\xE3 duy\u1EC7t c\xE1c thay \u0111\u1ED5i.") : translateUi("Reviewer y\xEAu c\u1EA7u s\u1EEDa th\xEAm.")}</b>
               {msg.review && <Markdown text={msg.review.slice(0, 3000)} />}
               {msg.verification && <p><T vi="Kiểm tra từ ứng dụng: " en="App checks: " />{msg.verification.status === 'passed' ? <T vi="Đạt" en="Passed" /> : msg.verification.status === 'unverified' ? <T vi="Chưa kiểm chứng" en="Unverified" /> : <T vi="Chưa đạt" en="Failed" />}</p>}
-              {msg.isGit && msg.workItemId && msg.workspaceMode==='isolated' && (rejected ? <div className="muted">{translateUi(rejected)}</div> : <button className="btn ghost" onClick={async () => {try {setRejected(await onReject());}catch(e){setRejected(e.message);}}}><T vi="Cất bản làm việc riêng" en="Archive isolated workspace" /></button>)}
             </div>}
         </div>
         {msg.status !== 'running' && <div className="msg-foot"><ReplyTime msg={msg} /></div>}
@@ -233,8 +230,7 @@ function PipelineMessage({
 function Message({
   msg,
   models,
-  accounts,
-  onReject
+  accounts
 }) {
   if (msg.role === 'user') {
     // The user's own words are never translated; only the app's placeholder for "files only".
@@ -249,7 +245,7 @@ function Message({
         </div>
       </div>;
   }
-  if (msg.kind === 'pipeline') return <PipelineMessage msg={msg} models={models} onReject={onReject} />;
+  if (msg.kind === 'pipeline') return <PipelineMessage msg={msg} models={models} />;
   return <RunMessage msg={msg} models={models} accounts={accounts} />;
 }
 export default memo(Message);
