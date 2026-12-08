@@ -17,7 +17,7 @@ const localPath = (p) => {
 const IMAGE_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
 
 /** Registers every channel; returns { channel: fn } so the phone remote can call the same handlers. */
-function registerIpc({ getWindow, store, permissions, chat, agents, context, extensions, attachments, accounts, bus, work, remote }) {
+function registerIpc({ getWindow, store, permissions, chat, agents, context, extensions, attachments, accounts, bus, work, pipelines, remote }) {
   const handlers = {};
   const handle = (ch, fn) => {
     handlers[ch] = fn;
@@ -25,6 +25,54 @@ function registerIpc({ getWindow, store, permissions, chat, agents, context, ext
       try { return { ok: true, data: await fn(...args) }; } catch (err) { return { ok: false, error: err.message }; }
     });
   };
+
+  handle('setup:list', id => pipelines.setup.list(pipelines.setup.resolve(id)));
+  handle('setup:approve', (id,changeId) => pipelines.setup.approve(pipelines.setup.resolve(id),changeId));
+  handle('setup:reject', (id,changeId) => pipelines.setup.reject(pipelines.setup.resolve(id),changeId));
+  handle('setup:apply', (id,changeId) => pipelines.setup.apply(pipelines.setup.resolve(id),changeId,false));
+  handle('setup:capabilities', id => pipelines.setup.capabilities(pipelines.setup.resolve(id)));
+  handle('analytics:get', id => pipelines.analytics.get(id));
+  handle('analytics:save', (id,config) => pipelines.analytics.save(id,config));
+  handle('analytics:report', (id,args) => pipelines.analytics.report(pipelines.analytics.resolve(id),args));
+  handle('analytics:context', id => pipelines.analytics.context(id));
+  handle('platforms:sharedGoogle', () => pipelines.auth.sharedInfo());
+  handle('platforms:removeSharedGoogle', () => pipelines.auth.clearShared());
+  handle('platforms:importSharedGoogle', async () => {
+    const result=await dialog.showOpenDialog(getWindow(),{title:'OAuth Desktop client chung cho SuperCha',properties:['openFile'],filters:[{name:'OAuth Desktop client JSON',extensions:['json']}]});
+    if(result.canceled)return pipelines.auth.sharedInfo();
+    const file=result.filePaths[0];if((await fs.promises.stat(file)).size>1048576)throw Error('File quá lớn.');
+    let input;try{input=JSON.parse(await fs.promises.readFile(file,'utf8'));}catch{throw Error('File JSON không hợp lệ.');}
+    return pipelines.auth.setShared(input);
+  });
+  handle('platforms:get', projectId => pipelines.auth.view(projectId));
+  handle('platforms:configure', (projectId,service,config) => pipelines.auth.configure(projectId,service,config));
+  handle('platforms:login', (projectId,service) => pipelines.auth.login(projectId,service));
+  handle('platforms:cancel', (projectId,service) => pipelines.auth.cancel(projectId,service));
+  handle('platforms:test', (projectId,service) => pipelines.auth.test(projectId,service));
+  handle('platforms:disconnect', (projectId,service) => pipelines.auth.disconnect(projectId,service));
+  handle('platforms:import', async (projectId,service,config={}) => {
+    pipelines.auth.check(projectId,service);
+    const result=await dialog.showOpenDialog(getWindow(),{title:service==='app-store'?'Chọn private key Apple (.p8)':'Chọn service account hoặc OAuth Desktop client JSON',properties:['openFile'],filters:[{name:'Credentials',extensions:service==='app-store'?['p8']:['json']}]});
+    if(result.canceled)return pipelines.auth.view(projectId);
+    const file=result.filePaths[0];if((await fs.promises.stat(file)).size>1024*1024)throw Error('File key quá lớn.');
+    const text=await fs.promises.readFile(file,'utf8');let input;
+    try{input=service==='app-store'?{keyId:config.keyId,issuerId:config.issuerId,privateKey:text}:JSON.parse(text);}catch{throw Error('File JSON không hợp lệ.');}
+    return pipelines.auth.import(projectId,service,input,config);
+  });
+
+  handle('pipelines:analyze', (projectId,agent) => pipelines.analysis.start(projectId,agent));
+  handle('pipelines:analysis', projectId => pipelines.analysis.get(projectId));
+  handle('pipelines:cancelAnalysis', projectId => pipelines.analysis.cancel(projectId));
+  handle('pipelines:get', projectId => pipelines.view(projectId));
+  handle('pipelines:save', p => pipelines.put(p));
+  handle('pipelines:secret', (name,value,projectId) => pipelines.secret(name,value,projectId));
+  handle('pipelines:prepare', id => pipelines.prepare(id));
+  handle('pipelines:approve', id => pipelines.approve(id));
+  handle('pipelines:publish', (id,dryRun) => pipelines.publish(id,dryRun));
+  handle('pipelines:cancel', id => pipelines.cancel(id));
+  handle('pipelines:connection', projectId => pipelines.connection(projectId));
+  handle('pipelines:rotate', () => pipelines.rotate());
+  handle('pipelines:templates', (cwd,projectId) => { pipelines.validateProject(projectId); return require('../services/pipelineTemplates.cjs').templates(cwd).map(p=>({...p,...(projectId?{id:require('node:crypto').createHash('sha256').update(projectId).digest('hex').slice(0,12)+'-'+p.id,projectId}:{})})); });
 
   // ---------------------------------------------------------------- phone remote control
   const remoteInfo = async () => {

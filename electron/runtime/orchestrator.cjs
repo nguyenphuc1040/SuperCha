@@ -12,9 +12,9 @@ const { writeContextFile } = require('../core/context.cjs');
 const { WORK_GUIDE } = require('../core/guide.cjs');
 
 /** SuperCha's own MCP server: the update_plan tool behind the progress checklist in the chat. */
-const progressServer = () => ({
+const progressServer = (runtime = process.execPath) => ({
   supercha: {
-    command: process.execPath,
+    command: runtime,
     args: [path.join(__dirname, '..', 'progress-server.cjs')],
     env: { ELECTRON_RUN_AS_NODE: '1' }, // when SuperCha runs inside Electron, run the script as plain Node
   },
@@ -67,6 +67,13 @@ class Orchestrator {
     return `# Current SuperCha context snapshot\nThis replaces earlier SuperCha context snapshots. Use current rules and enabled skills; verify background facts.\n\n${context}\n\n---\n\n# Current task\n${prompt}`;
   }
 
+  mcpRevision(cwd,projectId) {
+    const server=this.extensions?.pipelineServers?.(cwd,projectId)?.supercha_pipelines;
+    if(!server)return null;
+    const {tools}=require('../services/pipelineService.cjs');const {reportTools}=require('../services/analyticsService.cjs');const {setupTools}=require('../services/setupService.cjs');
+    return createHash('sha256').update(JSON.stringify({server,tools:[...tools,...reportTools,...setupTools]})).digest('hex');
+  }
+
   contextKey(agent, cwd, sessionId) {
     return JSON.stringify([path.resolve(cwd), agent, sessionId]);
   }
@@ -95,7 +102,7 @@ class Orchestrator {
    *   attachments: [{ path, kind: 'image'|'file', mime, name }] (validated by core/attachments.cjs)
    * Resolves with { ok, code, text, sessionId }.
    */
-  async runAgent(agentName, prompt, { cwd, contextRoot = cwd, extraDirs = [], attachments = [], autonomy = 'ask', model = '', effort = '', sessionId = null, knownContextVersion = null, meta = {}, runId = randomUUID(), context = true, workGuide = true, account = null } = {}) {
+  async runAgent(agentName, prompt, { cwd, contextRoot = cwd, projectId = null, extraDirs = [], attachments = [], autonomy = 'ask', model = '', effort = '', sessionId = null, knownContextVersion = null, meta = {}, runId = randomUUID(), context = true, workGuide = true, pipelineAccess = true, account = null } = {}) {
     if (!this.isAgentEnabled(agentName)) throw new Error('CLI disabled in Settings: ' + agentName);
     if (!cwd) throw new Error('No project folder');
     const adapter = (await adaptersFor(cwd))[agentName];
@@ -103,8 +110,9 @@ class Orchestrator {
     await ws.ensure(cwd);
     // Project MCP servers (.supercha/mcp.json) + enabled plugins + computer use.
     const mcp = await ws.readMcp(cwd);
-    mcp.mcpServers = { ...this.extensions?.servers(), ...mcp.mcpServers, ...progressServer() };
-    const mergedMcp = path.join(ws.paths(cwd).dir, 'cache', 'runtime-mcp.json');
+    mcp.mcpServers = { ...this.extensions?.servers(contextRoot,projectId), ...mcp.mcpServers, ...this.extensions?.pipelineServers?.(contextRoot,projectId), ...progressServer(this.extensions?.mcpRuntime) };
+    if (!pipelineAccess) delete mcp.mcpServers.supercha_pipelines;
+    const mergedMcp = path.join(ws.paths(cwd).dir, 'cache', pipelineAccess ? (projectId ? 'runtime-mcp-'+createHash('sha256').update(projectId).digest('hex').slice(0,12)+'.json' : 'runtime-mcp.json') : `analysis-mcp-${runId}.json`);
     await fsp.mkdir(path.dirname(mergedMcp), { recursive: true });
     await fsp.writeFile(mergedMcp, JSON.stringify(mcp, null, 2));
     const ctx = {
@@ -122,6 +130,10 @@ class Orchestrator {
     if (skills) {
       const block = skills.startsWith('#') ? skills : `## Enabled SuperCha skills\n${skills}`;
       contextText = contextText ? `${contextText}\n\n${block}` : block;
+    }
+    if (mcp.mcpServers.supercha_pipelines) {
+      const connected = '## SuperCha project MCP tools\nThis run is configured with the supercha_pipelines MCP server, bound to project '+(projectId||'by its connection')+'. For DAU/MAU/revenue use project_get_context then analytics_get_report (CLI may prefix tool names with mcp__supercha_pipelines__). If the tools are unavailable, report an MCP connection failure and ask to reconnect; do not switch to browser/computer-use or read credential files unless the user explicitly requests that fallback.';
+      contextText = (contextText ? contextText+'\n\n' : '')+connected;
     }
     // The working guide is available even with
     // project context switched off. Turned off per run with workGuide:false.
@@ -178,7 +190,7 @@ class Orchestrator {
       fs.renameSync(checkpoint + '.tmp', checkpoint);
     };
     const run = (agent, prompt, stage, task) => this.runAgent(agent, prompt, {
-      cwd, contextRoot: opts.contextRoot, extraDirs: opts.extraDirs, autonomy: opts.autonomy ?? 'ask',
+      cwd, contextRoot: opts.contextRoot, projectId: opts.projectId, extraDirs: opts.extraDirs, autonomy: opts.autonomy ?? 'ask',
       model: model(agent), effort: opts.efforts?.[agent] || '', account: opts.accounts?.[agent],
       attachments: stage === 'plan' ? opts.attachments : [], meta: meta(stage, task),
     });

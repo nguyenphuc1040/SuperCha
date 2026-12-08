@@ -29,9 +29,10 @@ class Extensions {
     if (enabled === null) this.data[kind] = list.filter(x => x.id !== id); else item.enabled = !!enabled;
     return this.save();
   }
-  servers() {
+  servers(cwd,projectId) {
     const out = Object.assign({}, ...this.data.plugins.filter(x => x.enabled).map(x => x.servers));
-    if (this.data.computerUse) out.supercha_computer = { command: process.execPath, args: [path.join(__dirname, '../computer-server.cjs')], env: { ELECTRON_RUN_AS_NODE: '1' } };
+    if (this.data.computerUse) out.supercha_computer = { command: this.mcpRuntime || process.execPath, args: [path.join(__dirname, '../computer-server.cjs')], env: { ELECTRON_RUN_AS_NODE: '1' } };
+    Object.assign(out, this.pipelineServers?.(cwd,projectId) || {});
     return out;
   }
   skillInfo(skill) {

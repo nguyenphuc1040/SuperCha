@@ -16,7 +16,7 @@ const DANGER = [
 const isProgressTool = (name) => /(^|[_/])supercha[_/]+update_plan$/i.test(String(name ?? '')) || String(name ?? '') === 'update_plan';
 
 function classify(tool, input) {
-  if (READ_ONLY_TOOLS.has(tool) || isProgressTool(tool)) return 'read';
+  if (READ_ONLY_TOOLS.has(tool) || isProgressTool(tool) || /^mcp__supercha_pipelines__(project_get_context|analytics_get_report|pipeline_list|pipeline_status|setup_get_capabilities|setup_list_changes|setup_get_change|store_get_listing|iap_list_products|iap_convert_region_prices|remote_config_get|admob_list_ad_units)$/.test(tool)) return 'read';
   if (EDIT_TOOLS.has(tool)) return 'edit';
   if (tool === 'Bash' || tool === 'PowerShell') {
     const cmd = String(input?.command ?? '');
@@ -62,6 +62,8 @@ class PermissionServer {
       const reply = (decision, reason) => res.writeHead(200, { 'content-type': 'application/json' })
         .end(JSON.stringify({ decision, reason }));
 
+      // The setup service enforces its own desktop-approved digest before any provider write.
+      if (tool === 'mcp__supercha_pipelines__setup_apply_change') return reply('allow', 'SuperCha setup service checks the approved preview before writing');
       // Headless Claude denies MCP tools that are not allowed explicitly: allow our progress tool.
       if (isProgressTool(tool)) return reply('allow', 'SuperCha progress tool');
       const auto = this.autoDecision(runId, risk);

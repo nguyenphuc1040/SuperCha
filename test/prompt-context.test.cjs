@@ -70,3 +70,9 @@ test('ACP without system append capability receives context in the task prompt',
  const result=await runAcp({command:process.execPath,args:[file],cwd,env:process.env,prompt:'new task',systemAppend:'LATEST CONTEXT',emit(){},onPermission:async()=> 'allow',classify:()=> 'read'}).done;
  assert.equal(result.ok,true);const turn=JSON.parse(await fs.readFile(captured,'utf8'));assert.match(turn.prompt[0].text,/LATEST CONTEXT[\s\S]*new task/);
 });
+test('managed MCP tool changes restart CLI session and carry chat history forward once',async()=>{
+ const thread={id:'t',projectId:'p',sessions:{codex:'old'},contextVersions:{codex:'old-context'},messages:[{id:'u1',role:'user',text:'report this game'},{id:'a1',role:'assistant',agent:'codex',kind:'run',status:'done',blocks:[{type:'text',text:'earlier report'}]}]};let version='v1',calls=[];
+ const service=new ChatService({store:{data:{prefs:{}},thread:()=>thread,summaries:()=>[]},bus:{send(){},publishMessage(){}},agents:{assertEnabled(){},resolveModel:()=>({}),async refreshQuota(){}},orchestrator:{mcpRevision:()=>version,async runAgent(a,p,opts){calls.push({p,opts});return {ok:true,sessionId:'fresh'};}}});service.foldersFor=()=>({cwd:process.cwd()});service.addGeneratedImages=()=>{};service.addMentionedImages=()=>{};
+ await service.send({threadId:'t',text:'read metrics',agent:'codex'});await new Promise(r=>setImmediate(r));assert.equal(calls[0].opts.sessionId,null);assert(calls[0].p.includes('earlier report'));assert.equal(thread.mcpVersions.codex,'v1');
+ await service.send({threadId:'t',text:'same tools',agent:'codex'});await new Promise(r=>setImmediate(r));assert.equal(calls[1].opts.sessionId,'fresh');version='v2';await service.send({threadId:'t',text:'updated tools',agent:'codex'});await new Promise(r=>setImmediate(r));assert.equal(calls[2].opts.sessionId,null);assert.equal(thread.mcpVersions.codex,'v2');
+});

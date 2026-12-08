@@ -94,7 +94,10 @@ module.exports = {
     // In every mode the PreToolUse hook reports to SuperCha; in 'ask' mode it blocks for a decision.
     if (ctx.hookSettingsPath) args.push('--settings', ctx.hookSettingsPath);
     // SuperCha's progress tool (progress-server.cjs) is always allowed.
-    if (ctx.mcpServers?.supercha) args.push('--allowedTools', 'mcp__supercha__update_plan');
+    const allowed=[];if(ctx.mcpServers?.supercha)allowed.push('mcp__supercha__update_plan');
+    if(ctx.mcpServers?.supercha_pipelines)allowed.push(...['project_get_context','analytics_get_report','pipeline_list','pipeline_status'].map(t=>'mcp__supercha_pipelines__'+t));
+    if(ctx.mcpServers?.supercha_pipelines)allowed.push(...require('../services/setupService.cjs').setupTools.map(t=>'mcp__supercha_pipelines__'+t.name));
+    if(allowed.length)args.push('--allowedTools',...allowed);
     if (ctx.images?.length) {
       // Images need a structured message: one stream-json user turn with text + image blocks.
       const { toBase64 } = require('../core/attachments.cjs');

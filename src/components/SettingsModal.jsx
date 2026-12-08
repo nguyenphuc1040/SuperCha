@@ -1,3 +1,5 @@
+import SharedGoogleSetup from './SharedGoogleSetup.jsx';
+import PipelineSettings from './PipelineSettings.jsx';
 import { T, t as translateUi } from "../lib/i18n.jsx";
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import AgentAvatar from './AgentAvatar.jsx';
@@ -460,6 +462,8 @@ function CliCard({ agent, onChanged, accounts, onAccounts }) {
 }
 const IconChat = () => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.6A8 8 0 1 1 21 12z" /></svg>;
 export default function SettingsModal({
+  projects = [],
+  currentProjectId,
   tab,
   setTab,
   onClose,
@@ -516,7 +520,7 @@ export default function SettingsModal({
     language
   } = useLanguage();
   const en = language === 'en';
-  const NAV = [['general', en ? 'Language' : translateUi("Ng\xF4n ng\u1EEF"), <IconTool size={16} />], ['appearance', en ? 'Appearance' : 'Giao diện', <IconPalette />], ['chat', en ? 'Chat' : 'Trò chuyện', <IconChat />], ['extensions', 'Plugins & Skills', <IconTool size={16} />], ['computer', 'Computer use', <IconTool size={16} />], ['cli', translateUi("K\u1EBFt n\u1ED1i CLI"), <IconTool size={16} />], ['permissions', translateUi("Quy\u1EC1n"), <IconShield size={16} />], ['usage', translateUi("H\u1EA1n m\u1EE9c"), <IconGauge size={16} />], ...(window.supercha?.remote ? [] : [['remote', en ? 'Phone remote' : 'Điều khiển từ xa', <IconPhone />]])];
+  const NAV = [['google', 'Đăng nhập Google', <IconTool size={16} />], ['pipelines', 'Pipeline & MCP', <IconTool size={16} />], ['general', en ? 'Language' : translateUi("Ng\xF4n ng\u1EEF"), <IconTool size={16} />], ['appearance', en ? 'Appearance' : 'Giao diện', <IconPalette />], ['chat', en ? 'Chat' : 'Trò chuyện', <IconChat />], ['extensions', 'Plugins & Skills', <IconTool size={16} />], ['computer', 'Computer use', <IconTool size={16} />], ['cli', translateUi("K\u1EBFt n\u1ED1i CLI"), <IconTool size={16} />], ['permissions', translateUi("Quy\u1EC1n"), <IconShield size={16} />], ['usage', translateUi("H\u1EA1n m\u1EE9c"), <IconGauge size={16} />], ...(window.supercha?.remote ? [] : [['remote', en ? 'Phone remote' : 'Điều khiển từ xa', <IconPhone />]])];
   return <div className="modal-backdrop" onMouseDown={e => {
     if (e.target === e.currentTarget) onClose();
   }}>
@@ -531,6 +535,8 @@ export default function SettingsModal({
         <section className="settings-body" onScroll={e => setScrolled(e.currentTarget.scrollTop > 4)}>
 
           {['general', 'extensions', 'computer'].includes(tab) && <ExtensionsSettings tab={tab} />}
+          {tab === 'google' && <div className="pipeline-settings"><h2>Google dùng chung</h2><SharedGoogleSetup /></div>}
+          {tab === 'pipelines' && <PipelineSettings projects={projects} currentProjectId={currentProjectId} agents={agents} />}
           {tab === 'appearance' && <AppearanceSettings look={look} onLook={onLook} en={en} />}
           {tab === 'remote' && <RemoteSettings en={en} />}
           {tab === 'chat' && <>

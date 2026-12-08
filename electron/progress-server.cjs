@@ -45,6 +45,8 @@ function dispatch(r) {
     const done = steps.filter((s) => s.status === 'completed').length;
     return { content: [{ type: 'text', text: `Plan updated (${done}/${steps.length} done).` }] };
   }
+  if (r.method === 'resources/list') return {resources:[]};
+  if (r.method === 'resources/templates/list') return {resourceTemplates:[]};
   if (r.method === 'ping') return {};
   throw new Error('Unknown method');
 }

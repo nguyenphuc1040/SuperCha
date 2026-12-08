@@ -1,3 +1,4 @@
+import ProjectServicesDialog from './components/ProjectServicesDialog.jsx';
 import { T, t as translateUi, useLanguage } from "./lib/i18n.jsx";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Sidebar from './components/Sidebar.jsx';
@@ -63,6 +64,7 @@ export default function App() {
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   const [settingsTab, setSettingsTab] = useState(null);
+  const [settingsProjectId, setSettingsProjectId] = useState(null);
   const [contextProjectId, setContextProjectId] = useState(null);
   const [workbench, setWorkbench] = useState(null);
   const [previewSelection,setPreviewSelection] = useState(null);
@@ -396,7 +398,7 @@ export default function App() {
     {titleBar(summary?.title, project && (project.folders?.length > 1 ? `${project.name} · ${project.folders.length} ${language === 'en' ? 'folders' : 'thư mục'}` : project.name))}
     <div className="app" data-closing={sideClosing ? '' : undefined} style={{ '--side-w': `${sideW}px`, '--chat-w': `${chatW}px` }}>
       {sidebarOpen && <div className="side-scrim" onClick={closeDrawer} />}
-      {sidebarOpen && <Sidebar projects={projects} threads={threads} currentThreadId={threadId} currentProjectId={projectId} agents={agents} onOpenSettings={setSettingsTab} onNewChat={newChat} onSelectThread={selectThread} onAddProjects={addProjects} onRemoveProject={removeProject} onRevealProject={id => api.revealProject(id)} onProjectContext={setContextProjectId} onEditProject={(p) => setProjectDialog({ project: p })} onRenameThread={(id, t) => api.renameThread(id, t)} onDeleteThread={deleteThread} />}
+      {sidebarOpen && <Sidebar projects={projects} threads={threads} currentThreadId={threadId} currentProjectId={projectId} agents={agents} onOpenSettings={setSettingsTab} onNewChat={newChat} onSelectThread={selectThread} onAddProjects={addProjects} onRemoveProject={removeProject} onRevealProject={id => api.revealProject(id)} onProjectContext={setContextProjectId} onProjectSettings={id => { setSettingsProjectId(id); }} onEditProject={(p) => setProjectDialog({ project: p })} onRenameThread={(id, t) => api.renameThread(id, t)} onDeleteThread={deleteThread} />}
       {sidebarOpen && <Splitter className="split-side" title={translateUi('Kéo để đổi độ rộng · nhấp đúp để về mặc định')}
         onStart={() => sideW} onResize={(start, dx) => setSideW(start + dx)} onReset={resetSideW} />}
 
@@ -411,6 +413,7 @@ export default function App() {
         <header className="topbar">
           <span className="grow" />
           {project && <button className="chip-project" onClick={() => setWorkbench({projectId:project.id})}><T vi="Công việc" en="Work" /></button>}
+          {project && <button className="chip-project" onClick={() => setSettingsProjectId(project.id)}><T vi="Dịch vụ & phát hành" en="Services & publishing" /></button>}
           {project && <button className="chip-project ctx-chip" title={translateUi("Ng\u1EEF c\u1EA3nh d\u1EF1 \xE1n m\xE0 agent nh\u1EADn \u0111\u01B0\u1EE3c")} onClick={() => setContextProjectId(project.id)}>
               <IconSparkle size={14} /><T vi="Ngữ cảnh" en="Context" /></button>}
           {project && <span className="chip-project" title={project.path}><IconFolder size={14} /> {translateUi(project.name)}</span>}
@@ -472,7 +475,8 @@ export default function App() {
       selectThread(tid);
     }} />}
 
-      {settingsTab && <SettingsModal tab={settingsTab} setTab={setSettingsTab} onClose={() => setSettingsTab(null)} agents={agents} onAgentsChanged={reloadAgents} policy={policy} onPolicy={async p => setPolicy(await api.setPolicy(p))} quota={quota} onRefreshQuota={(a, acc) => api.refreshQuota(a, acc)} accountsData={accountsData} onAccountsData={setAccountsData} busySend={busySend} onBusySend={async v => { setBusySend(v); await api.setPrefs({ busySend: v }); }} look={look} onLook={async change => { const next = { ...look, ...change }; setLook(next); applyTheme(next); await api.setPrefs(change); }} />}
+      {settingsProjectId && projects.find(p=>p.id===settingsProjectId) && <ProjectServicesDialog key={settingsProjectId} project={projects.find(p=>p.id===settingsProjectId)} agents={agents} onClose={()=>setSettingsProjectId(null)} />}
+      {settingsTab && <SettingsModal projects={projects} currentProjectId={settingsProjectId ?? projectId} tab={settingsTab} setTab={setSettingsTab} onClose={() => { setSettingsTab(null); setSettingsProjectId(null); }} agents={agents} onAgentsChanged={reloadAgents} policy={policy} onPolicy={async p => setPolicy(await api.setPolicy(p))} quota={quota} onRefreshQuota={(a, acc) => api.refreshQuota(a, acc)} accountsData={accountsData} onAccountsData={setAccountsData} busySend={busySend} onBusySend={async v => { setBusySend(v); await api.setPrefs({ busySend: v }); }} look={look} onLook={async change => { const next = { ...look, ...change }; setLook(next); applyTheme(next); await api.setPrefs(change); }} />}
 
       {permQueue[0] && <PermissionModal req={permQueue[0]} queued={permQueue.length - 1} onDecide={decide} />}
     </div>

@@ -163,6 +163,11 @@ class ChatService {
     // per account ('claude' for the default account, 'claude@<id>' for the others).
     const account = this.accounts?.resolve(agent, opts.account) ?? 'default';
     const skey = this.accounts?.key(agent, account) ?? agent;
+    const mcpRevision=this.orchestrator.mcpRevision?.(folders.cwd,thread.projectId);
+    if(mcpRevision && thread.mcpVersions?.[skey]!==mcpRevision){
+      delete thread.sessions[skey];
+      if(thread.contextVersions)delete thread.contextVersions[skey];
+    }
     const sessionId = thread.sessions[skey] ?? null;
     const handoff = unseenMessages(thread, skey, sessionId);
     const hadHistory = thread.messages.length > 0;
@@ -207,9 +212,10 @@ class ChatService {
           this.bus.publishMessage(threadId, msg);
         }
         const res = await this.orchestrator.runAgent(agent, prompt, {
-          cwd: workItem?.cwd || folders.cwd, contextRoot: folders.cwd, extraDirs: workItem?.extraDirs || folders.extraDirs, attachments, autonomy, ...this.agents.resolveModel(agent, model, effort), sessionId,
+          cwd: workItem?.cwd || folders.cwd, contextRoot: folders.cwd, projectId: thread.projectId, extraDirs: workItem?.extraDirs || folders.extraDirs, attachments, autonomy, ...this.agents.resolveModel(agent, model, effort), sessionId,
           knownContextVersion: thread.contextVersions?.[skey] ?? null, runId, account,
         });
+        if (res.ok && mcpRevision) thread.mcpVersions={...thread.mcpVersions,[skey]:mcpRevision};
         if (res.sessionId) { thread.sessions[skey] = res.sessionId; msg.sessionId = res.sessionId; }
         if (res.ok && (res.sessionId || sessionId)) {
           thread.sessionCursors = { ...thread.sessionCursors, [skey]: msg.id };
@@ -353,7 +359,7 @@ class ChatService {
           }
           return this.work.verification(id);
         } : null;
-        await this.orchestrator.runPipeline(goal, { id, cwd: item?.cwd || folders.cwd, contextRoot: folders.cwd, extraDirs: item?.extraDirs || folders.extraDirs, artifacts:item?.artifacts, attachments, ...team, autonomy, verify, validateVerification:verify?()=>this.work.verification(id):null, resume:!!resumeItem,feedback,
+        await this.orchestrator.runPipeline(goal, { id, cwd: item?.cwd || folders.cwd, contextRoot: folders.cwd, projectId: thread.projectId, extraDirs: item?.extraDirs || folders.extraDirs, artifacts:item?.artifacts, attachments, ...team, autonomy, verify, validateVerification:verify?()=>this.work.verification(id):null, resume:!!resumeItem,feedback,
           accounts: Object.fromEntries([team.planner,...(team.executors || []),team.reviewer].map(a=>[a,this.accounts?.resolve(a,thread.accounts?.[a]) || 'default'])),
         }, step);
       } catch(e) { if(msg.status==='stopped')step('cancelled');else step('error',{message:e.message}); }

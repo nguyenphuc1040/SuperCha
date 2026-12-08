@@ -25,3 +25,5 @@ export const IconSidebar = (p) => <S {...p}><rect x="3" y="4" width="18" height=
 export const IconSearch = (p) => <S {...p}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></S>;
 export const IconExternal = (p) => <S {...p}><path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5" /></S>;
 export const IconSparkle = (p) => <S {...p}><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6" /></S>;
+
+export const IconSettings = (p) => <S {...p}><circle cx="12" cy="12" r="3" /><path d="m9 3-.7 2.1-2 .9-2.1-.4-2 3.5 1.4 1.7v2.4L2.2 15l2 3.5 2.1-.4 2 .9L9 21h4l.7-2.1 2-.9 2.1.4 2-3.5-1.4-1.7v-2.4L19.8 9l-2-3.5-2.1.4-2-.9L13 3Z" /></S>;

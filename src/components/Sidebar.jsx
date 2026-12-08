@@ -1,6 +1,6 @@
 import { T, t as translateUi } from "../lib/i18n.jsx";
 import React, { useEffect, useRef, useState } from 'react';
-import { IconChevron, IconDots, IconEdit, IconExternal, IconFolder, IconFolderOpen, IconPlus, IconSparkle, IconTrash } from './Icons.jsx';
+import { IconChevron, IconDots, IconEdit, IconExternal, IconFolder, IconFolderOpen, IconPlus, IconSparkle, IconTrash, IconSettings } from './Icons.jsx';
 function Menu({
   items,
   onClose
@@ -75,6 +75,7 @@ export default function Sidebar({
   onRevealProject,
   onProjectContext,
   onEditProject,
+  onProjectSettings,
   onRenameThread,
   onDeleteThread,
   onOpenSettings
@@ -106,6 +107,10 @@ export default function Sidebar({
                 <span className="project-icon">{isOpen ? <IconFolderOpen size={17} /> : <IconFolder size={17} />}</span>
                 <span className="project-name">{p.name}</span>
                 {(p.folders?.length ?? 1) > 1 && <span className="project-count" title={p.folders.join('\n')}>{p.folders.length}</span>}
+                <button className="icon-btn project-settings-action" title={translateUi('Cài đặt dự án') + ': ' + p.name} aria-label={translateUi('Cài đặt dự án') + ': ' + p.name} onClick={e => {
+                  e.stopPropagation();
+                  onProjectSettings(p.id);
+                }}><IconSettings size={15} /></button>
                 <button className="icon-btn row-action" title={translateUi("Chat m\u1EDBi trong d\u1EF1 \xE1n")} onClick={e => {
               e.stopPropagation();
               onNewChat(p.id);
@@ -115,6 +120,10 @@ export default function Sidebar({
               setMenu(p.id);
             }}><IconDots size={16} /></button>
                 {menu === p.id && <Menu onClose={() => setMenu(null)} items={[{
+              label: translateUi('Cài đặt dự án'),
+              icon: <IconSettings size={15} />,
+              onClick: () => onProjectSettings(p.id)
+            }, {
               label: translateUi('Chỉnh sửa dự án'),
               icon: <IconEdit size={15} />,
               onClick: () => onEditProject(p)

@@ -5,7 +5,7 @@
 //   runtime/   process runner, ACP client, permission bridge, orchestrator (runs & pipelines)
 //   services/  chat, CLI info + setup tasks, project context, bus to the window
 //   ipc/       channels the window can call
-const { app, BrowserWindow, shell, dialog, session } = require('electron');
+const { app, BrowserWindow, shell, dialog, session, safeStorage } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 
@@ -13,7 +13,7 @@ const fs = require('node:fs');
 // do not pass that env var on to MCP servers, and the exe then boots as a full app with its own window.
 // Detect that launch and re-run the server script as plain Node (the Electron main process cannot read
 // stdin on Windows), handing it our stdio. No window, no services.
-const HELPER_SCRIPTS = new Set(['progress-server.cjs', 'computer-server.cjs'].map((f) => path.join(__dirname, f).toLowerCase()));
+const HELPER_SCRIPTS = new Set(['progress-server.cjs', 'computer-server.cjs', 'pipeline-server.cjs'].map((f) => path.join(__dirname, f).toLowerCase()));
 const helperScript = process.argv.slice(1).find((a) => HELPER_SCRIPTS.has(path.resolve(a).toLowerCase()));
 if (helperScript) {
   const child = require('node:child_process').spawn(process.execPath, [path.resolve(helperScript)], {
@@ -63,6 +63,7 @@ let permissions;
 let agents;
 let remote; // phone remote control (services/remoteServer.cjs)
 let work;
+let pipelines;
 const runner = new CliRunner();
 
 async function boot() {
@@ -71,6 +72,19 @@ async function boot() {
   migrateV1Settings(userData);
   const extensions = new Extensions(userData);
   const attachments = new Attachments(userData);
+  const mcpNode = await require('./core/exec.cjs').which('node');
+  extensions.mcpRuntime = mcpNode || process.execPath;
+  const { PipelineService } = require('./services/pipelineService.cjs');
+  pipelines = new PipelineService({ root: path.join(userData, 'pipelines'), safeStorage, projects: () => store.data.projects, changed: () => win?.webContents.send('pipelines:changed') });
+  pipelines.nodeExecutable = mcpNode || process.execPath;
+  const {PlatformAuth} = require('./services/platformAuth.cjs');
+  pipelines.auth = new PlatformAuth({pipelines,openExternal:url=>shell.openExternal(url)});
+  const {AnalyticsService} = require('./services/analyticsService.cjs');
+  pipelines.analytics = new AnalyticsService({pipelines,auth:pipelines.auth});
+  const {SetupService} = require('./services/setupService.cjs');
+  pipelines.setup = new SetupService({pipelines,auth:pipelines.auth});
+  await pipelines.listen();
+  extensions.pipelineServers = (cwd,projectId) => { const matches=store.data.projects.filter(p=>(p.folders||[p.path]).some(f=>f&&path.resolve(f)===path.resolve(cwd||'.'))); const project=projectId?store.project(projectId):(matches.length===1?matches[0]:null); return project ? pipelines.connection(project.id).mcpServers : {}; };
   await extensions.load();
 
   const bus = new Bus({ onFlush: () => store.save() });
@@ -95,12 +109,14 @@ async function boot() {
     hookEnv: { SUPERCHA_PORT: String(port), SUPERCHA_TOKEN: permissions.token },
     contextFor: (cwd, agent, extraDirs) => context.contextFor(cwd, agent, extraDirs),
   });
+  const { PipelineAnalysis } = require('./services/pipelineAnalysis.cjs');
+  pipelines.analysis = new PipelineAnalysis({store, agents, orchestrator, pipelines, changed: () => win?.webContents.send('pipelines:changed')});
   work = new WorkService({ store, bus, root: path.join(userData,'workspaces') });
   chat = new ChatService({ store, bus, orchestrator, agents, attachments, accounts, work });
   context.chat = chat;
   runner.on('event', (ev) => chat.onAgentEvent(ev));
 
-  const handlers = registerIpc({ getWindow: () => win, store, permissions, chat, agents, context, extensions, attachments, accounts, bus, work, remote: () => remote });
+  const handlers = registerIpc({ getWindow: () => win, store, permissions, chat, agents, context, extensions, attachments, accounts, bus, work, pipelines, remote: () => remote });
   remote = new RemoteServer({ store, handlers, distDir: path.join(__dirname, '..', 'dist'), onChange: () => bus.send('remote:changed', { clients: remote.clients.size }) });
   bus.listen((ch, payload) => remote.broadcast(ch, payload));
   if (remote.prefs.enabled) remote.start().catch(() => {});
@@ -193,6 +209,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
+  pipelines?.auth?.close();
   runner.cancelAll();
   agents?.cancelAll();
   permissions?.close();
@@ -202,8 +219,8 @@ app.on('window-all-closed', () => {
 });
 let finishingJobs=false;
 app.on('before-quit', (event) => {
-  if(work?.processes.size && !finishingJobs){
+  if((work?.processes.size || pipelines?.running.size) && !finishingJobs){
     event.preventDefault();finishingJobs=true;
-    work.shutdown().finally(()=>{store?.flush();app.quit();});
+    Promise.allSettled([work?.shutdown(), pipelines?.stop()]).finally(()=>{store?.flush();app.quit();});
   }
 });

@@ -184,3 +184,6 @@ test('context goes in the system prompt for claude/acp, prepended for others', a
   assert.match(await o.applyContext('codex', AGENTS.codex, { cwd: dir, sessionId: 's' }, 'task', 'CTX'), /CTX[\s\S]*task$/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+test('built-in report tools are enabled and read-only while publish stays approval-controlled',()=>{
+ const ctx={mcpServers:{supercha_pipelines:{command:'node',args:['pipeline-server.cjs']}}};const claude=AGENTS.claude.build('report',ctx).args;assert(claude.includes('mcp__supercha_pipelines__analytics_get_report'));assert(!claude.includes('mcp__supercha_pipelines__pipeline_publish'));assert(AGENTS.codex.build('report',ctx).args.includes('mcp_servers.supercha_pipelines.enabled=true'));assert(AGENTS.codex.build('report',ctx).args.includes('mcp_servers.supercha_pipelines.required=true'));assert.equal(classify('mcp__supercha_pipelines__project_get_context',{}),'read');assert.notEqual(classify('mcp__supercha_pipelines__pipeline_publish',{}),'read');
+});

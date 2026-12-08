@@ -163,6 +163,7 @@ module.exports = {
     }
     for (const [name, srv] of Object.entries(ctx.mcpServers ?? {})) {
       if (!srv.command) continue;
+      if(['supercha','supercha_pipelines'].includes(name))args.push('-c',`mcp_servers.${name}.enabled=true`,'-c',`mcp_servers.${name}.required=true`,'-c',`mcp_servers.${name}.startup_timeout_sec=30`,'-c',`mcp_servers.${name}.omit_tools_from=[]`);
       args.push('-c', `mcp_servers.${name}.command=${JSON.stringify(srv.command)}`);
       args.push('-c', `mcp_servers.${name}.args=${JSON.stringify(srv.args ?? [])}`);
       for (const [key, value] of Object.entries(srv.env ?? {})) args.push('-c', `mcp_servers.${name}.env.${JSON.stringify(key)}=${JSON.stringify(String(value))}`);
